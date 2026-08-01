@@ -109,11 +109,24 @@ Au premier lancement macOS demande l'autorisation Bluetooth pour le Terminal.
 partage `Shared/SperaxProtocol.swift` avec les outils CLI — une seule source de verite pour
 le CRC et les trames.
 
-Le `.xcodeproj` n'est pas versionne, il se regenere depuis `app/project.yml` :
+### Installation sur un iPhone
 
 ```sh
-cd app && xcodegen generate && open SperaxWalk.xcodeproj
+./install.sh
 ```
+
+Compile, installe et lance sur l'iPhone appaire. Le `.xcodeproj` n'est pas
+versionne : il est regenere a chaque fois depuis `app/project.yml`.
+
+Un **compte Apple gratuit suffit** — l'entitlement HealthKit est accorde, contrairement a
+ce qu'on pourrait craindre. Seule contrainte : le profil de provisionnement **expire au bout
+de 7 jours** et l'app cesse alors de se lancer. Il n'y a rien a reparer, il suffit de
+relancer `./install.sh` : l'app est reinstallee par-dessus et ses reglages sont conserves.
+Un compte payant porte cette limite a un an.
+
+Si vous forkez, remplacez `DEVELOPMENT_TEAM` dans `app/project.yml` par votre propre Team ID
+(Xcode → Settings → Accounts). Il vit la et non dans l'interface de Xcode, car le
+`.xcodeproj` genere ecraserait toute selection faite dans « Signing & Capabilities ».
 
 Raison d'etre : l'app officielle SPX Fitness n'ecrit qu'un `HKWorkout` (categorie
 « Exercices »), sans `distanceWalkingRunning` ni `stepCount` — les totaux quotidiens de
@@ -133,6 +146,51 @@ repli, si le tapis ne rapporte aucun pas.
 
 Le heartbeat sert aussi de securite : s'il s'arrete (app tuee, telephone hors de portee),
 le watchdog du tapis coupe.
+
+### Priorite des sources dans Sante — indispensable
+
+Sante **n'additionne pas les sources**. Sur un intervalle donne il n'en retient qu'une, la
+plus prioritaire, et ignore les autres — c'est sa protection contre le double comptage. Le
+podometre de l'iPhone couvrant les memes creneaux, il gagne par defaut, et sous-compte
+lourdement une marche sur tapis (le telephone ne balance pas au bout du bras).
+
+Il faut donc, une fois pour toutes : Sante → Parcourir → Activite → **Pas** → *Sources de
+donnees et acces* → **Modifier** → faire passer SperaxWalk **au-dessus de l'iPhone**. Idem
+pour **Distance a pied et a velo**. Rien a faire pour « Exercices » : les seances ne sont pas
+dedoublonnees par priorite, elles coexistent toutes.
+
+L'app ecrit en consequence le total complet de chaque seance, sans soustraire ce que les
+autres sources ont compte.
+
+### Longueur de pas
+
+Elle ne sert qu'a l'import de l'historique et de repli, mais elle y determine directement la
+justesse du resultat. Inutile de la deviner : en seance l'app connait la distance parcourue
+et le tapis compte les vrais pas, donc leur rapport la **mesure**. Elle est affichee dans les
+reglages avec un bouton pour l'adopter, au-dela de 200 pas.
+
+### Arriere-plan
+
+Une marche longue se poursuit ecran eteint ou dans une autre app. Deux mecanismes le
+permettent : le mode `bluetooth-central`, et un heartbeat **auto-entretenu** — chaque trame
+de telemetrie declenche la suivante. Un `Timer` ne se declenche pas quand l'app est
+suspendue, alors qu'un evenement BLE la reveille, et le tapis en fournit 4 par seconde. La
+seance est en outre ecrite sur disque a chaque changement : si iOS tue l'app malgre tout,
+elle est rechargee au lancement.
+
+### Import de l'historique
+
+L'app officielle ecrit un `HKWorkout` par seance, mais aucun `HKQuantitySample` : ces seances
+sont visibles dans « Exercices » sans jamais compter dans les totaux quotidiens. Reglages →
+**Importer l'historique** comble ce trou a posteriori, en ecrivant distance et pas pour
+chaque seance passee. Les pas y sont forcement **estimes** depuis la distance — le tapis ne
+peut plus etre interroge pour une seance passee, d'ou l'importance de la longueur de pas.
+
+L'ecran ne compare que **les echantillons ecrits par l'app elle-meme**, jamais ceux des
+autres sources : puisque Sante n'en retient qu'une, soustraire ce que l'iPhone a compte
+donnerait un total faux. « Reecrire » efface nos echantillons d'une seance avant de la
+reecrire — necessaire apres avoir corrige la longueur de pas, car les echantillons d'une
+meme source, eux, s'additionnent.
 
 ## Telemetrie 0x0019 — resolu
 
