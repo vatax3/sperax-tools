@@ -21,3 +21,6 @@ build/
 *.xcuserstate
 xcuserdata/
 .DS_Store
+
+# artefacts de compilation de l'ipa
+/build/
