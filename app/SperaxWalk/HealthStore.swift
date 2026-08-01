@@ -85,12 +85,19 @@ final class HealthStore: ObservableObject {
 
     // MARK: Ecriture
 
+    /// `deviceSteps` : total compte par le capteur du tapis, 0 s'il n'a rien
+    /// rapporte. HealthKit veut des echantillons horodates, or le tapis ne donne
+    /// qu'un cumul : on le repartit entre les paliers au prorata de leur
+    /// distance. Les totaux du jour sont donc justes, seule la repartition
+    /// intra-seance est approchee.
     func save(start: Date, end: Date, segments: [Segment],
-              stepLength: Double, bodyMass: Double) async {
+              stepLength: Double, bodyMass: Double, deviceSteps: Int) async {
         guard !segments.isEmpty else {
             lastSaveMessage = "Séance vide, rien à enregistrer."
             return
         }
+        let totalMeters = segments.reduce(0) { $0 + $1.meters }
+        let useDeviceSteps = deviceSteps > 0 && totalMeters > 0
         let config = HKWorkoutConfiguration()
         config.activityType = .walking
         config.locationType = .indoor
@@ -114,7 +121,8 @@ final class HealthStore: ObservableObject {
             }
             if writeSteps {
                 // stepCount doit etre entier : on arrondit par palier.
-                let n = seg.steps(stepLengthMeters: stepLength).rounded()
+                let n = (useDeviceSteps ? Double(deviceSteps) * seg.meters / totalMeters
+                                        : seg.steps(stepLengthMeters: stepLength)).rounded()
                 if n >= 1 {
                     samples.append(HKQuantitySample(
                         type: HKQuantityType(.stepCount),

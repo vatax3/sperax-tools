@@ -39,11 +39,19 @@ final class WorkoutRecorder: ObservableObject {
     @Published private(set) var segments: [Segment] = []
     @Published private(set) var now = Date()
 
-    /// Longueur de pas en metres. Le tapis ne compte pas les pas : ils sont
-    /// deduits de la distance, donc ce reglage conditionne directement leur
-    /// justesse. Defaut derive de la taille (0,415 x taille pour la marche).
+    /// Longueur de pas en metres, utilisee seulement en repli : le tapis compte
+    /// lui-meme les pas, mais s'il n'en rapporte aucun (liaison coupee, modele
+    /// sans capteur) ils sont deduits de la distance.
+    /// Defaut derive de la taille (0,415 x taille pour la marche).
     @Published var stepLength: Double = 0.415 * 1.70
     @Published var bodyMass: Double = 70
+
+    /// Pas comptes par le capteur du tapis depuis le debut de la seance.
+    @Published private(set) var deviceSteps: Int = 0
+    /// Le tapis remet son compteur a zero a chaque arret (commande 0x0015/0x00),
+    /// et il repart de zero a la reconnexion : on cumule les increments plutot
+    /// que de lire un total.
+    private var lastRawSteps: UInt16?
 
     private(set) var startDate: Date?
     private var ticker: Timer?
@@ -56,8 +64,13 @@ final class WorkoutRecorder: ObservableObject {
     }
     var meters: Double { segments.reduce(0) { $0 + $1.meters } }
     var kcal: Double { segments.reduce(0) { $0 + $1.kcal(bodyMassKg: bodyMass) } }
-    var steps: Double { segments.reduce(0) { $0 + $1.steps(stepLengthMeters: stepLength) } }
     var currentSpeed: Double { isRunning ? (segments.last?.mph ?? 0) : 0 }
+
+    /// Pas deduits de la distance — le repli quand le tapis n'en rapporte pas.
+    var derivedSteps: Double { segments.reduce(0) { $0 + $1.steps(stepLengthMeters: stepLength) } }
+    /// Pas retenus pour la seance : ceux du capteur des qu'il en donne.
+    var steps: Double { deviceSteps > 0 ? Double(deviceSteps) : derivedSteps }
+    var stepsAreFromDevice: Bool { deviceSteps > 0 }
 
     /// Paliers en mouvement uniquement — les pauses ne produisent pas
     /// d'echantillon HealthKit.
@@ -68,6 +81,8 @@ final class WorkoutRecorder: ObservableObject {
     func start() {
         guard !isRunning else { return }
         segments = []
+        deviceSteps = 0
+        lastRawSteps = nil
         startDate = Date()
         now = Date()
         isRunning = true
@@ -92,6 +107,18 @@ final class WorkoutRecorder: ObservableObject {
         ticker?.invalidate()
         ticker = nil
         return (s, end, movingSegments)
+    }
+
+    /// A brancher sur TreadmillController.onTelemetry.
+    ///
+    /// Le compteur du tapis est un 16 bits qui repart de zero a l'arret : toute
+    /// baisse est traitee comme une remise a zero, et la nouvelle valeur compte
+    /// alors pour un increment complet.
+    func stepsReported(_ raw: UInt16) {
+        guard isRunning else { lastRawSteps = raw; return }
+        defer { lastRawSteps = raw }
+        guard let last = lastRawSteps else { return }   // 1re trame : simple reference
+        deviceSteps += raw >= last ? Int(raw - last) : Int(raw)
     }
 
     /// A brancher sur TreadmillController.onSpeedChange.

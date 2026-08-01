@@ -2,6 +2,11 @@
 /sperax-sniff
 /sperax-test
 
+# APK de l'app officielle, utilise comme source pour le reverse (70 Mo, non
+# redistribuable) — le protocole qui en a ete extrait est dans le README
+*.xapk
+*.apk
+
 # projet Xcode genere par XcodeGen depuis app/project.yml
 app/*.xcodeproj/
 app/*.xcworkspace/

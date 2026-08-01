@@ -30,7 +30,8 @@ final class TreadmillController: NSObject, ObservableObject {
     @Published private(set) var speed: Double = 0
     /// Derniere trame recue, pour le panneau de diagnostic.
     @Published private(set) var lastFrame: String = ""
-    @Published private(set) var telemetryPayloads: [[UInt8]] = []
+    /// Derniere telemetrie decodee (cmd 0x0019), rafraichie a chaque heartbeat.
+    @Published private(set) var telemetry: Proto.Telemetry?
 
     var isReady: Bool { state == .ready }
 
@@ -46,6 +47,8 @@ final class TreadmillController: NSObject, ObservableObject {
 
     /// Appele a chaque changement de vitesse effectif, pour l'enregistreur de seance.
     var onSpeedChange: ((Double) -> Void)?
+    /// Appele a chaque trame de telemetrie valide (~4 fois par seconde).
+    var onTelemetry: ((Proto.Telemetry) -> Void)?
 
     override init() {
         super.init()
@@ -62,9 +65,19 @@ final class TreadmillController: NSObject, ObservableObject {
         onSpeedChange?(clamped)
     }
 
+    /// Arret complet : le tapis remet ses propres compteurs a zero.
+    /// `WorkoutRecorder` cumule les pas par-dessus ces remises a zero.
     func stop() {
         guard isReady else { return }
         send(Proto.stop)
+        speed = 0
+        onSpeedChange?(0)
+    }
+
+    /// Pause : le tapis conserve ses compteurs.
+    func pause() {
+        guard isReady else { return }
+        send(Proto.pause)
         speed = 0
         onSpeedChange?(0)
     }
@@ -94,6 +107,7 @@ final class TreadmillController: NSObject, ObservableObject {
         heartbeat = nil
         writeChar = nil
         reassembler = Reassembler()
+        telemetry = nil
         if speed != 0 { speed = 0; onSpeedChange?(0) }
         state = .disconnected(reason)
     }
@@ -181,11 +195,9 @@ extension TreadmillController: CBPeripheralDelegate {
             for f in reassembler.push([UInt8](v)) {
                 lastFrame = hex(f)
                 guard let m = Proto.parse(f), m.crcValid else { continue }
-                if m.cmd == Proto.telemetryCmd {
-                    // Non decodee : conservee pour le panneau de diagnostic afin de
-                    // pouvoir en trouver la structure depuis l'app elle-meme.
-                    telemetryPayloads.append(m.payload)
-                    if telemetryPayloads.count > 20 { telemetryPayloads.removeFirst() }
+                if let t = Proto.telemetry(m) {
+                    telemetry = t
+                    onTelemetry?(t)
                 }
             }
         }

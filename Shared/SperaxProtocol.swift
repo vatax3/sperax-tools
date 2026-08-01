@@ -1,29 +1,35 @@
 // Protocole BLE du tapis SPERAX_RM01 — source unique, partagee par l'app iOS
 // et les outils de reverse en ligne de commande.
 //
-// Trame :  F5  [LEN]  [CMD_HI CMD_LO]  [payload…]  [CRC lo,hi stuffe]  FA
+// Trame :  F5  [LEN]  [CMD_HI CMD_LO]  [payload…]  [CRC lo,hi]  FA
+//          \_________________________________________________/
+//                          tout est stuffe sauf F5 et FA
 //
-// LEN  = taille totale de la trame, F5 et FA inclus, stuffing compte.
-// CRC  = CRC16 poly 0xE4C5 / init 0xA240 / xorout 0xF597 / refin / refout,
-//        calcule sur [CMD_HI, CMD_LO, payload…] UNIQUEMENT : F5 et LEN sont
-//        exclus. Une erreur sur LEN ne fait donc pas echouer le CRC.
+// CRC  = CRC16 poly 0xA327 (reflechi) / init 0xFFFF / pas de xorout, calcule
+//        sur [F5, LEN, CMD_HI, CMD_LO, payload…] — F5 et LEN inclus — puis
+//        transmis little-endian.
+// LEN  = taille totale de la trame **avant stuffing**. La trame transmise porte
+//        la taille *apres* stuffing : l'emetteur calcule le CRC avec la valeur
+//        provisoire, puis corrige LEN. Le CRC ne couvre donc jamais le LEN
+//        reellement transmis (voir `parse`, qui reconstruit la valeur d'origine).
 // Stuffing : tout octet >= 0xF0 devient F0 (octet - 0xF0).
+//
+// Parametres et decoupage confirmes sur le code de l'app officielle
+// (SPX Fitness 1.1.5, `blue/tools/crc_tools.dart`), pas seulement deduits des
+// captures.
 
 import Foundation
 
 public enum Proto {
-    // constantes sous forme reflechie (implementation LSB-first)
     static let poly: UInt16 = 0xA327    // 0xE4C5 reflechi
-    static let initv: UInt16 = 0x0245   // 0xA240 reflechi
-    static let xorout: UInt16 = 0xF597
 
     public static func crc16(_ msg: [UInt8]) -> UInt16 {
-        var c = initv
+        var c: UInt16 = 0xFFFF
         for b in msg {
             c ^= UInt16(b)
             for _ in 0..<8 { c = (c & 1) != 0 ? (c >> 1) ^ poly : c >> 1 }
         }
-        return c ^ xorout
+        return c
     }
 
     public static func stuff(_ bytes: [UInt8]) -> [UInt8] {
@@ -45,15 +51,20 @@ public enum Proto {
 
     public static func frame(cmd: UInt16, payload: [UInt8] = []) -> Data {
         let body = [UInt8(cmd >> 8), UInt8(cmd & 0xFF)] + payload
-        let c = crc16(body)
-        let tail = stuff([UInt8(c & 0xFF), UInt8(c >> 8)])
-        return Data([0xF5, UInt8(3 + body.count + tail.count)] + body + tail + [0xFA])
+        let lenBeforeStuffing = UInt8(body.count + 5)   // F5 + LEN + body + CRC + FA
+        let c = crc16([0xF5, lenBeforeStuffing] + body)
+        let stuffed = stuff(body + [UInt8(c & 0xFF), UInt8(c >> 8)])
+        let len = lenBeforeStuffing + UInt8(stuffed.count - body.count - 2)
+        return Data([0xF5, len] + stuffed + [0xFA])
     }
 
     public struct Message {
         public let cmd: UInt16
         public let payload: [UInt8]
         public let crcValid: Bool
+        /// Le champ LEN annonce correspond-il a la taille reellement recue.
+        /// Le CRC ne le couvrant pas, c'est la seule facon de detecter une erreur dessus.
+        public let lenValid: Bool
     }
 
     /// Decode une trame complete (F5…FA) deja reassemblee.
@@ -63,28 +74,112 @@ public enum Proto {
         guard inner.count >= 4 else { return nil }
         let body = Array(inner.dropLast(2))
         let got = UInt16(inner[inner.count - 2]) | (UInt16(inner[inner.count - 1]) << 8)
+        // LEN tel qu'il etait au calcul du CRC, cad avant stuffing.
+        let lenBeforeStuffing = UInt8(inner.count + 3)
         return Message(cmd: (UInt16(body[0]) << 8) | UInt16(body[1]),
                        payload: Array(body.dropFirst(2)),
-                       crcValid: got == crc16(body))
+                       crcValid: got == crc16([0xF5, lenBeforeStuffing] + body),
+                       lenValid: Int(f[1]) == f.count)
     }
 
     // MARK: Commandes connues
 
     public static let handshake = frame(cmd: 0x0001)
+    /// Egalement la requete de telemetrie : le tapis repond a chaque envoi.
     public static let heartbeat = frame(cmd: 0x0019)
-    public static let stop = frame(cmd: 0x0015, payload: [0x02, 0x00, 0x00])
+
+    /// Sous-codes du 0x0015, tels que nommes dans l'app officielle.
+    public enum Control: UInt8 {
+        case stop = 0x00      // arret, compteurs remis a zero
+        case setSpeed = 0x01
+        case pause = 0x02     // pause, compteurs conserves
+        case reverse = 0x03   // marche arriere — non teste sur le RM01
+    }
+
+    public static let stop = frame(cmd: 0x0015, payload: [Control.stop.rawValue, 0, 0])
+    public static let pause = frame(cmd: 0x0015, payload: [Control.pause.rawValue, 0, 0])
 
     /// Plage reellement capturee sur le materiel. Au-dela, la trame reste valide
     /// mais le comportement du tapis n'est pas connu.
     public static let minSpeed = 0.2
     public static let maxSpeed = 3.8
 
-    public static func speed(_ mph: Double) -> Data {
-        frame(cmd: 0x0015, payload: [0x01, UInt8((mph * 10).rounded()), 0x00])
+    /// Le troisieme octet est l'inclinaison (0-10 sur les modeles motorises).
+    /// Le RM01 n'en a pas ; l'app officielle envoie 0.
+    public static func speed(_ mph: Double, incline: UInt8 = 0) -> Data {
+        frame(cmd: 0x0015,
+              payload: [Control.setSpeed.rawValue, UInt8((mph * 10).rounded()), incline])
     }
 
     public static let ackCmd: UInt16 = 0x00D0
     public static let telemetryCmd: UInt16 = 0x0019
+}
+
+// MARK: - Telemetrie
+
+extension Proto {
+
+    /// Etat renvoye par le tapis, octet 2 du payload de telemetrie.
+    public enum State: UInt8 {
+        case stopped = 0x00        // veille, compteurs remis a zero
+        case paused = 0x01         // veille, compteurs conserves
+        case pausedClearing = 0x02 // veille, remise a zero differee
+        case error = 0x03
+        case unlocked = 0x04       // verrou de securite retire
+        case decelerating = 0x0F
+        case running = 0x10
+        case countdown3 = 0x13
+        case countdown2 = 0x12
+        case countdown1 = 0x11
+        case reverse = 0x20
+        case vibration = 0x50
+        case sleep = 0xF0          // ecran eteint
+    }
+
+    /// Payload du 0x0019 renvoye par le tapis : 17 octets.
+    ///
+    /// Les entiers 16 bits sont **big-endian**, contrairement au CRC.
+    /// Les octets 0 et 15 sont lus mais inutilises par l'app officielle.
+    public struct Telemetry: Equatable {
+        public let safetyLock: UInt8
+        public let state: State?
+        public let handrail: UInt8
+        /// 0 = metrique, 1 = imperial. Reglable via la commande 0x0013.
+        public let imperial: Bool
+        public let seconds: UInt16
+        /// Unite non determinee statiquement — l'app de debug l'affiche brute.
+        public let distanceRaw: UInt16
+        public let kcalTenths: UInt16
+        /// Compteur de pas du tapis. Il a donc bien un capteur.
+        public let steps: UInt16
+        public let speedTenths: UInt8
+        public let incline: UInt8
+        public let vibration: UInt8
+
+        public var mph: Double { Double(speedTenths) / 10 }
+        public var kcal: Double { Double(kcalTenths) / 10 }
+
+        public init?(payload p: [UInt8]) {
+            guard p.count >= 17 else { return nil }
+            func be16(_ i: Int) -> UInt16 { (UInt16(p[i]) << 8) | UInt16(p[i + 1]) }
+            safetyLock = p[1]
+            state = State(rawValue: p[2])
+            handrail = p[3]
+            imperial = p[4] != 0
+            seconds = be16(5)
+            distanceRaw = be16(7)
+            kcalTenths = be16(9)
+            steps = be16(11)
+            speedTenths = p[13]
+            incline = p[14]
+            vibration = p[16]
+        }
+    }
+
+    public static func telemetry(_ m: Message) -> Telemetry? {
+        guard m.cmd == telemetryCmd, m.crcValid else { return nil }
+        return Telemetry(payload: m.payload)
+    }
 }
 
 public func hex(_ d: [UInt8]) -> String { d.map { String(format: "%02X", $0) }.joined() }

@@ -1,5 +1,5 @@
 // Verifie le protocole contre les trames reellement capturees.
-//   swiftc -O Protocol.swift test/main.swift -o sperax-test && ./sperax-test
+//   swiftc -O Shared/SperaxProtocol.swift test/main.swift -o sperax-test && ./sperax-test
 
 import Foundation
 
@@ -78,7 +78,11 @@ print("   \(captured.count) trames, \(failures) echec(s)")
 print("2. helpers")
 check([UInt8](Proto.heartbeat) == bytes("F5080019F00A59FA"), "heartbeat")
 check([UInt8](Proto.handshake) == bytes("F507000126D8FA"), "handshake")
-check([UInt8](Proto.stop) == bytes("F50A0015020000C319FA"), "stop")
+// Les deux trames captees comme « stop » sont en fait deux commandes distinctes,
+// nommees ainsi dans l'app officielle : 0x00 arrete et remet les compteurs a
+// zero, 0x02 met en pause en les conservant.
+check([UInt8](Proto.stop) == bytes("F50A0015000000D301FA"), "stop")
+check([UInt8](Proto.pause) == bytes("F50A0015020000C319FA"), "pause")
 check([UInt8](Proto.speed(0.2)) == bytes("F50A0015010200BE98FA"), "0.2 mph")
 check([UInt8](Proto.speed(3.8)) == bytes("F50A0015012600C25AFA"), "3.8 mph")
 check([UInt8](Proto.speed(0.6)) == bytes("F50B00150106003BF004FA"), "0.6 mph (stuffe)")
@@ -108,18 +112,66 @@ for chunk in stride(from: 0, to: noisy.count, by: 20) {
 }
 check(got2.map { hex($0) } == captured, "flux bruite : \(got2.count)/\(captured.count)")
 
-// 5. Une trame telemetrie plausible (cmd 0019, 17 o de payload) fait bien la
-//    taille LEN=0x18 observee dans la capture, et depasse le MTU de 20 o.
-print("5. hypothese telemetrie")
-let telem = [UInt8](Proto.frame(cmd: 0x0019, payload: [UInt8](repeating: 0x11, count: 17)))
-check(telem[1] == UInt8(telem.count), "champ LEN 0x\(String(format: "%02X", telem[1])) != taille reelle \(telem.count)")
-check(telem.count == 0x18, "taille attendue 0x18, obtenue 0x\(String(format: "%02X", telem.count))")
-check(telem.count > 20, "depasse bien le MTU par defaut -> 2 notifications")
+// 5. parse() valide le CRC et le LEN de chaque trame capturee, et une
+//    alteration d'un seul octet doit etre detectee.
+print("5. validation par parse()")
+for h in captured {
+    guard let m = Proto.parse(bytes(h)) else { check(false, "parse nil sur \(h)"); continue }
+    check(m.crcValid, "CRC refuse a tort sur \(h)")
+    check(m.lenValid, "LEN refuse a tort sur \(h)")
+}
+for h in captured {
+    var f = bytes(h)
+    f[4] = f[4] &+ 1                                    // un octet de payload altere
+    check(Proto.parse(f)?.crcValid == false, "CRC accepte a tort une trame altere : \(hex(f))")
+}
+do {                                                     // LEN altere : CRC muet, lenValid non
+    var f = bytes("F50A0015010E00312DFA")
+    f[1] = 0x0C
+    let m = Proto.parse(f)
+    check(m?.crcValid == true, "le CRC ne couvre pas le LEN transmis, il doit rester valide")
+    check(m?.lenValid == false, "LEN incoherent non detecte")
+}
 
-// le champ LEN doit egaler la taille reelle sur toute trame generee
+// 6. Telemetrie 0x0019 : 17 octets de payload, champs 16 bits big-endian.
+print("6. telemetrie 0x0019")
+let payload: [UInt8] = [0x00,          // 0  inutilise
+                        0x01,          // 1  verrou de securite
+                        0x10,          // 2  etat = running
+                        0x00,          // 3  main courante
+                        0x01,          // 4  unites imperiales
+                        0x01, 0x2C,    // 5-6   temps = 300 s
+                        0x03, 0xE8,    // 7-8   distance brute = 1000
+                        0x00, 0x7B,    // 9-10  kcal x10 = 12,3
+                        0x04, 0xD2,    // 11-12 pas = 1234
+                        0x0E,          // 13    vitesse x10 = 1,4
+                        0x00,          // 14    inclinaison
+                        0x00,          // 15    inutilise
+                        0x02]          // 16    palier de vibration
+let tFrame = [UInt8](Proto.frame(cmd: Proto.telemetryCmd, payload: payload))
+check(tFrame[1] == UInt8(tFrame.count), "LEN 0x\(String(format: "%02X", tFrame[1])) != taille \(tFrame.count)")
+check(tFrame.count == 0x18, "taille attendue 0x18 (celle des trames captees), obtenue 0x\(String(format: "%02X", tFrame.count))")
+check(tFrame.count > 20, "depasse bien le MTU par defaut -> 2 notifications")
+
+if let m = Proto.parse(tFrame), let t = Proto.telemetry(m) {
+    check(t.state == .running, "etat")
+    check(t.imperial, "unites")
+    check(t.seconds == 300, "temps \(t.seconds)")
+    check(t.distanceRaw == 1000, "distance \(t.distanceRaw)")
+    check(t.kcal == 12.3, "kcal \(t.kcal)")
+    check(t.steps == 1234, "pas \(t.steps)")
+    check(t.mph == 1.4, "vitesse \(t.mph)")
+    check(t.vibration == 2, "vibration")
+} else {
+    check(false, "telemetrie non decodee")
+}
+
+// 7. Le champ LEN doit egaler la taille reelle sur toute trame generee.
+print("7. coherence du LEN sur toute la plage")
 for v in stride(from: 0.2, through: 3.8, by: 0.1) {
     let f = [UInt8](Proto.speed(v))
     check(f[1] == UInt8(f.count), "LEN incoherent a \(v) mph : \(hex(f))")
+    check(Proto.parse(f)?.crcValid == true, "CRC non reproductible a \(v) mph")
 }
 
 print(failures == 0 ? "\nTOUT PASSE" : "\n\(failures) ECHEC(S)")

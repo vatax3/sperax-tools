@@ -35,6 +35,7 @@ struct ContentView: View {
         }
         .task {
             treadmill.onSpeedChange = { [weak recorder] mph in recorder?.speedChanged(to: mph) }
+            treadmill.onTelemetry = { [weak recorder] t in recorder?.stepsReported(t.steps) }
             await health.requestAuthorization()
             let (h, m) = await health.loadBodyMetrics()
             if let h { recorder.stepLength = 0.415 * h }
@@ -114,7 +115,8 @@ struct ContentView: View {
                 stat("Distance", String(format: "%.2f km", recorder.meters / 1000))
             }
             GridRow {
-                stat("Pas", String(Int(recorder.steps.rounded())))
+                stat(recorder.stepsAreFromDevice ? "Pas (tapis)" : "Pas (estimés)",
+                     String(Int(recorder.steps.rounded())))
                 stat("Calories", String(format: "%.0f kcal", recorder.kcal))
             }
         }
@@ -139,7 +141,8 @@ struct ContentView: View {
                     Task {
                         await health.save(start: s.start, end: s.end, segments: s.segments,
                                           stepLength: recorder.stepLength,
-                                          bodyMass: recorder.bodyMass)
+                                          bodyMass: recorder.bodyMass,
+                                          deviceSteps: recorder.deviceSteps)
                         saving = false
                     }
                 }
@@ -199,9 +202,10 @@ struct SettingsView: View {
                 } header: {
                     Text("Calcul")
                 } footer: {
-                    Text("Le tapis ne compte pas les pas : ils sont déduits de la distance "
-                         + "divisée par la longueur de pas. Les calories suivent l'équation "
-                         + "ACSM de marche sans inclinaison.")
+                    Text("Les pas viennent du capteur du tapis. La longueur de pas ne sert "
+                         + "qu'en repli, s'il n'en rapporte aucun : ils sont alors déduits de "
+                         + "la distance. Les calories suivent l'équation ACSM de marche sans "
+                         + "inclinaison.")
                 }
 
                 Section {
@@ -221,15 +225,15 @@ struct SettingsView: View {
                         Text(treadmill.lastFrame.isEmpty ? "—" : treadmill.lastFrame)
                             .font(.caption.monospaced())
                     }
-                    if !treadmill.telemetryPayloads.isEmpty {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Télémétrie 0x0019 (non décodée)").font(.caption)
-                            ForEach(Array(treadmill.telemetryPayloads.suffix(6).enumerated()),
-                                    id: \.offset) { _, p in
-                                Text(hex(p)).font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    if let t = treadmill.telemetry {
+                        LabeledContent("État tapis", value: t.state.map(String.init(describing:)) ?? "?")
+                        LabeledContent("Vitesse tapis", value: String(format: "%.1f", t.mph))
+                        LabeledContent("Pas", value: String(t.steps))
+                        LabeledContent("Temps", value: "\(t.seconds) s")
+                        LabeledContent("Distance brute", value: String(t.distanceRaw))
+                        LabeledContent("Calories", value: String(format: "%.1f", t.kcal))
+                        LabeledContent("Verrou / main courante",
+                                       value: "\(t.safetyLock) / \(t.handrail)")
                     }
                 }
             }

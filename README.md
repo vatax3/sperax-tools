@@ -2,44 +2,81 @@
 
 Outils de reverse pour le tapis de marche **SPERAX_RM01** (module wi-linktech WLT6200).
 
+## Source
+
+Deux sources se recoupent : les 42 trames capturees par PacketLogger, et le code de l'app
+officielle **SPX Fitness 1.1.5**. C'est une app Flutter : la logique protocole est dans le
+snapshot Dart AOT `libapp.so`, decompile avec [blutter](https://github.com/worawit/blutter).
+Rien n'est obfusque, les chemins de source sont intacts (`blue/tools/crc_tools.dart`,
+`blue/commands/fold_run_commands.dart`, `blue/repository/fold_run_repository.dart`).
+
+Le RM01 est traite par l'app comme un **« fold run »** (`FoldRunCommands`), pas comme un
+`WalkCommands` — ce dernier est un tout autre protocole, pour d'autres appareils Sperax.
+
 ## Checksum — resolu
 
 Le CRC decrit comme « non casse » dans le doc protocole est un **CRC16 a polynome non
-standard**, ce qui explique l'echec de la recherche contre les catalogues CRC usuels :
+standard**, d'ou l'echec de la recherche contre les catalogues usuels :
 
-| parametre | valeur (forme normale) | valeur (forme reflechie, a implementer) |
-|---|---|---|
-| polynome | `0xE4C5` | `0xA327` |
-| init | `0xA240` | `0x0245` |
-| xorout | `0xF597` | `0xF597` |
-| refin / refout | `true` / `true` | — |
+| parametre | valeur |
+|---|---|
+| polynome | `0xE4C5` (forme normale) / `0xA327` (reflechie, celle du code) |
+| init | `0xFFFF` |
+| xorout | aucun |
+| refin / refout | `true` / `true` |
 
 Deux details non evidents :
 
-- Le CRC couvre **uniquement `[CMD_HI, CMD_LO, payload…]`**. L'octet `F5` **et le champ
-  `LEN` en sont exclus** — inhabituel, la plupart des protocoles incluent la longueur.
-  Consequence pratique : une erreur sur `LEN` ne fait pas echouer le CRC, donc rien ne la
-  signale a l'execution (le test `sperax-test` la verifie explicitement pour cette raison).
+- Le CRC couvre **`[F5, LEN, CMD_HI, CMD_LO, payload…]`**, `F5` et `LEN` **inclus** — mais
+  avec la valeur de `LEN` **d'avant le stuffing**. L'emetteur calcule le CRC sur la trame
+  non stuffee, puis corrige `LEN` en le stuffant : le CRC ne couvre donc jamais le `LEN`
+  reellement transmis. `Proto.parse` reconstruit la valeur d'origine (`inner.count + 3`)
+  au lieu de lire l'octet recu, et verifie `LEN` separement (`lenValid`).
 - Il est transmis **little-endian** (octet de poids faible d'abord), *puis* byte-stuffe.
 
-Solution unique sur l'espace de recherche complet (polynome × init × xorout × reflexions ×
-etendue couverte × endianness), verifiee contre les 42 trames capturees.
+Une recherche exhaustive sur les 42 trames avait d'abord donne un jeu de parametres
+different (`init 0xA240`, `xorout 0xF597`, CRC limite a `[CMD, payload]`). Il regenere les
+42 trames a l'octet pres — les longueurs capturees ne suffisent pas a les departager — mais
+il **diverge des la premiere trame d'une autre forme**, dont la telemetrie `0x0019` : elle
+aurait ete rejetee en silence. Ce sont les parametres ci-dessus, lus dans `CrcTools.getCRC`,
+qui font foi.
 
-La table de correspondance vitesse→trame n'est donc plus necessaire : `Proto.speed(_:)`
+La table de correspondance vitesse→trame n'est plus necessaire : `Proto.speed(_:incline:)`
 genere n'importe quelle trame. Les vitesses hors plage capturee (> 3.8 mph) produisent des
 trames valides, mais **le comportement du tapis au-dela de 3.8 mph n'est pas teste**.
 
 ## Format de trame
 
 ```
-F5  [LEN]  [CMD_HI CMD_LO]  [payload…]  [CRC lo, hi — stuffe]  FA
+F5  [LEN]  [CMD_HI CMD_LO]  [payload…]  [CRC lo, hi]  FA
+    \_______________________________________________/
+                 stuffe, sauf F5 et FA
 ```
 
-`LEN` = taille totale de la trame, `F5` et `FA` inclus, **stuffing compte**.
+`LEN` = taille totale de la trame, `F5` et `FA` inclus, **stuffing compte** (voir ci-dessus
+pour la subtilite au calcul du CRC). `CMD_HI` vaut toujours `00`.
 Byte-stuffing : tout octet ≥ `0xF0` devient `F0 (octet - 0xF0)`.
 
-Commandes connues : `0x0001` handshake · `0x0015` vitesse/stop · `0x0019` heartbeat
-(~250 ms) et telemetrie en retour · `0x00D0` acquittement.
+Commandes connues : `0x0001` handshake · `0x0015` controle · `0x0019` requete de telemetrie
+(~250 ms) et reponse du tapis · `0x00D0` acquittement. L'app en connait d'autres, non
+utilisees ici : `0x0013` unites metrique/imperial · `0x0016` vibration · `0x0017` remise a
+zero des compteurs · `0x001A` lecture de tous les compteurs · `0x001D` numero de serie ·
+`0x000C` renommage BLE · `0x0002` restart.
+
+## Commande 0x0015 — controle
+
+Payload de 3 octets : `[sous-code, vitesse × 10, inclinaison]`.
+
+| sous-code | effet |
+|---|---|
+| `0x00` | arret — **les compteurs du tapis sont remis a zero** |
+| `0x01` | reglage vitesse + inclinaison |
+| `0x02` | pause — compteurs conserves |
+| `0x03` | marche arriere (`倒走` dans l'app) — non teste sur le RM01 |
+
+Ceci tranche la question laissee ouverte : les deux trames captees comme « stop » sont deux
+commandes differentes. Le 3e octet n'est pas un remplissage mais l'**inclinaison** (0-10 sur
+les modeles motorises) ; l'app envoie 0 sur le RM01, qui n'en a pas.
 
 ## Fragmentation BLE
 
@@ -83,28 +120,67 @@ Raison d'etre : l'app officielle SPX Fitness n'ecrit qu'un `HKWorkout` (categori
 Sante ignorent donc les seances de tapis. SperaxWalk demande ces autorisations et ecrit les
 `HKQuantitySample` horodates en plus de la seance.
 
-Distance, pas et calories sont **calcules cote app** a partir des vitesses commandees
-(l'app les connait, puisque c'est elle qui les envoie), pas lus dans la telemetrie du
-tapis — ce qui la rend independante du format `0x0019` non decode. Les pas viennent de la
-distance divisee par la longueur de pas, reglable dans l'ecran Reglages.
+Les **pas viennent du capteur du tapis** (telemetrie `0x0019`). Comme le tapis remet son
+compteur a zero a chaque arret, `WorkoutRecorder` cumule les increments plutot que de lire
+un total. HealthKit voulant des echantillons horodates alors que le tapis ne donne qu'un
+cumul, le total est reparti entre les paliers au prorata de leur distance : les totaux du
+jour sont justes, seule la repartition intra-seance est approchee.
+
+Distance et calories restent **calculees cote app** a partir des vitesses commandees (l'app
+les connait, puisque c'est elle qui les envoie) : la distance du tapis est dans une unite
+non encore determinee. La longueur de pas reglable dans l'ecran Reglages ne sert plus que de
+repli, si le tapis ne rapporte aucun pas.
 
 Le heartbeat sert aussi de securite : s'il s'arrete (app tuee, telephone hors de portee),
 le watchdog du tapis coupe.
 
-## Telemetrie — non resolu
+## Telemetrie 0x0019 — resolu
 
-Trames `cmd=0x0019` du tapis vers l'app, `LEN` 0x18/0x19 soit **17 octets de payload**.
-Contenu suppose : vitesse courante, distance, temps, kcal. Non decode, faute de capture
-complete — c'est ce que `sperax-sniff` doit fournir.
+Le tapis repond a chaque requete `0x0019` par une trame `LEN` 0x18/0x19, soit **17 octets de
+payload**. Decoupage lu dans `FoldRUnRepository.handleCharacteristic`, noms de champs
+recuperes en croisant avec la page de diagnostic de l'app (`free_fold_page.dart`), qui les
+etiquette en clair.
+
+| octet(s) du payload | taille | champ |
+|---|---|---|
+| 0 | u8 | inutilise par l'app |
+| 1 | u8 | verrou de securite |
+| 2 | u8 | etat (table ci-dessous) |
+| 3 | u8 | etat de la main courante |
+| 4 | u8 | unites : 0 metrique, 1 imperial |
+| 5-6 | u16 BE | temps ecoule, en secondes |
+| 7-8 | u16 BE | distance, **unite non determinee** (affichee brute par l'app) |
+| 9-10 | u16 BE | calories × 10 |
+| 11-12 | u16 BE | **pas** |
+| 13 | u8 | vitesse × 10 |
+| 14 | u8 | inclinaison |
+| 15 | u8 | lu mais inutilise par l'app |
+| 16 | u8 | palier de vibration |
+
+Les entiers 16 bits sont **big-endian**, a l'inverse du CRC.
+
+Etats (octet 2) : `0x00` arret (compteurs remis a zero) · `0x01` pause (compteurs conserves)
+· `0x02` pause avec remise a zero differee · `0x03` erreur · `0x04` verrou de securite
+retire · `0x0F` deceleration · `0x10` en marche · `0x11`-`0x13` decompte de depart 1-2-3 ·
+`0x20` marche arriere · `0x50` vibration · `0xF0` veille (ecran eteint).
+
+**Le tapis compte donc bien les pas lui-meme** — c'est un capteur, pas une estimation.
+Reste a determiner sur le materiel : l'unite de la distance, et si le compteur de pas est
+remis a zero par autre chose que la commande `0x00`.
 
 ## Acquittement 0x00D0 — hypothese
 
 Un seul echantillon : `F5 0B 00 D0 15 01 00 F0 0F D5 FA` (le `F0 0F` est le stuffing de
 l'octet bas `0xFF` du CRC), soit `cmd=0x00D0`, payload `15 01 00`.
 Lecture plausible : `[octet bas de la commande acquittee, sous-code, statut]` — ici l'ACK de
-`0x0015`/sous-code `0x01`. **Non confirme**, un seul exemplaire ne permet pas de trancher.
+`0x0015`/sous-code `0x01`. **Non confirme** : l'app ne decode pas cette commande, et un seul
+exemplaire ne permet pas de trancher.
 
-## Sous-codes stop
+## Sniff de la telemetrie
 
-`0x00` et `0x02` sont tous deux observes comme « stop » avec valeur `0x00`. Les deux
-produisent des CRC valides. La difference eventuelle (pause vs arret complet) reste a tester.
+`sperax-sniff` decode et affiche desormais les champs `0x0019` en clair. Reste a lever sur
+le materiel :
+
+- l'unite de la distance (octets 7-8) — marcher une distance connue et lire la valeur ;
+- ce que valent les octets 0 et 15, que l'app lit sans les utiliser ;
+- si le sous-code `0x03` (marche arriere) fait quoi que ce soit sur le RM01.

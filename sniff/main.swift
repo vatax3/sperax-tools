@@ -5,8 +5,17 @@ import CoreBluetooth
 
 func describe(_ f: [UInt8], previous: [UInt8]?) -> String {
     guard let m = Proto.parse(f) else { return "  trame illisible\n" }
-    var s = "  cmd=0x\(String(format: "%04X", m.cmd))  crc=\(m.crcValid ? "OK" : "BAD")\n"
+    var s = "  cmd=0x\(String(format: "%04X", m.cmd))  crc=\(m.crcValid ? "OK" : "BAD")"
+    s += m.lenValid ? "\n" : "  LEN=INCOHERENT\n"
     s += "  payload(\(m.payload.count)) \(hex(m.payload))\n"
+    if let t = Proto.telemetry(m) {
+        s += String(format: "  etat=%@ vitesse=%.1f pas=%d temps=%ds distance=%d kcal=%.1f"
+                    + " inclinaison=%d vibration=%d verrou=%d main-courante=%d unite=%@\n",
+                    t.state.map(String.init(describing:)) ?? "0x\(String(format: "%02X", m.payload[2]))",
+                    t.mph, Int(t.steps), Int(t.seconds), Int(t.distanceRaw), t.kcal,
+                    Int(t.incline), Int(t.vibration), Int(t.safetyLock), Int(t.handrail),
+                    t.imperial ? "imperial" : "metrique")
+    }
     // met en evidence les octets qui ont bouge depuis la trame precedente de meme cmd
     if let p = previous, p.count == m.payload.count, p != m.payload {
         s += "  change      " + zip(p, m.payload).map { $0 == $1 ? "  " : "^^" }.joined(separator: " ") + "\n"
