@@ -196,6 +196,15 @@ struct SettingsView: View {
                         Text(String(format: "%.2f m", recorder.stepLength)).monospacedDigit()
                     }
                     Slider(value: $recorder.stepLength, in: 0.4...1.0, step: 0.01)
+                    if let m = recorder.measuredStepLength {
+                        LabeledContent("Mesurée sur la séance") {
+                            HStack(spacing: 10) {
+                                Text(String(format: "%.2f m", m)).monospacedDigit()
+                                Button("Utiliser") { recorder.stepLength = m }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
+                    }
                     LabeledContent("Masse") {
                         Text(String(format: "%.0f kg", recorder.bodyMass)).monospacedDigit()
                     }
@@ -203,10 +212,12 @@ struct SettingsView: View {
                 } header: {
                     Text("Calcul")
                 } footer: {
-                    Text("Les pas viennent du capteur du tapis. La longueur de pas ne sert "
-                         + "qu'en repli, s'il n'en rapporte aucun : ils sont alors déduits de "
-                         + "la distance. Les calories suivent l'équation ACSM de marche sans "
-                         + "inclinaison.")
+                    Text("Les pas viennent du capteur du tapis. La longueur de pas sert au "
+                         + "repli s'il n'en rapporte aucun, et à l'import de l'historique, où "
+                         + "les pas ne peuvent qu'être déduits de la distance. « Mesurée sur "
+                         + "la séance » est le rapport distance ÷ pas réellement comptés : "
+                         + "c'est la valeur la plus juste pour vous. Les calories suivent "
+                         + "l'équation ACSM de marche sans inclinaison.")
                 }
 
                 Section {

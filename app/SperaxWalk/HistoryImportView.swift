@@ -41,7 +41,7 @@ struct HistoryImportView: View {
                                        description: Text("Aucun exercice avec une distance "
                                                          + "n'a été trouvé dans Santé."))
             } else {
-                list
+                list.refreshable { await scan() }   // tirer vers le bas pour relire
             }
         }
         .navigationTitle("Importer l'historique")
@@ -98,6 +98,20 @@ struct HistoryImportView: View {
 
             if let result {
                 Section { Text(result).font(.footnote) }
+            }
+
+            Section {
+                Button {
+                    Task { await scan() }
+                } label: {
+                    Label("Relire Santé", systemImage: "arrow.clockwise")
+                }
+                .disabled(scanning || working)
+            } footer: {
+                Text("Santé met un moment à répercuter ce qui vient d'être écrit : les "
+                     + "totaux « déjà dans Santé » peuvent être en retard juste après un "
+                     + "import. Relisez pour voir l'état réel. Les séances déjà traitées "
+                     + "restent protégées d'un second import.")
             }
 
             Section {
@@ -210,6 +224,9 @@ struct HistoryImportView: View {
             processed.formUnion(chosen.map(\.id))
             selected = []
             result = "\(asked) séance(s) traitées, \(r.written) échantillons écrits."
+            // Sante n'a pas encore repercute l'ecriture : lui laisser le temps
+            // evite d'afficher des totaux en retard juste apres l'import.
+            try? await Task.sleep(for: .seconds(2))
             await scan()
         }
         working = false

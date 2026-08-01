@@ -71,6 +71,19 @@ final class WorkoutRecorder: ObservableObject {
 
     /// Pas deduits de la distance — le repli quand le tapis n'en rapporte pas.
     var derivedSteps: Double { segments.reduce(0) { $0 + $1.steps(stepLengthMeters: stepLength) } }
+
+    /// Longueur de pas reellement observee : l'app connait la distance
+    /// parcourue, et le tapis compte les vrais pas. Le rapport des deux donne la
+    /// mesure, sans passer par l'estimation a partir de la taille. Elle sert a
+    /// calibrer le repli, et surtout l'import de l'historique, ou les pas ne
+    /// peuvent qu'etre deduits.
+    ///
+    /// Sous 200 pas la mesure est trop bruitee (demarrage, arret) pour valoir
+    /// quoi que ce soit.
+    var measuredStepLength: Double? {
+        guard deviceSteps >= 200, meters > 0 else { return nil }
+        return meters / Double(deviceSteps)
+    }
     /// Pas retenus pour la seance : ceux du capteur des qu'il en donne.
     var steps: Double { deviceSteps > 0 ? Double(deviceSteps) : derivedSteps }
     var stepsAreFromDevice: Bool { deviceSteps > 0 }
