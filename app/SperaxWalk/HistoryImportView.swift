@@ -12,11 +12,24 @@ struct HistoryImportView: View {
     @State private var scanning = true
     @State private var working = false
     @State private var result: String?
+    @State private var confirmDelete = false
+    /// Seances déjà écrites pendant cette visite. HealthKit ne rend pas toujours
+    /// un echantillon visible a la relecture immediate qui suit son ecriture :
+    /// sans cette memoire, une seance deja traitee se reproposait comme
+    /// incomplete et un second clic la dupliquait.
+    @State private var processed: Set<UUID> = []
 
-    private var incomplete: [ImportCandidate] { candidates.filter { !$0.isCovered } }
-    private var covered: [ImportCandidate] { candidates.filter(\.isCovered) }
-    /// En mode force, meme les seances completes redeviennent selectionnables.
-    private var offered: [ImportCandidate] { force ? candidates : incomplete }
+    private var incomplete: [ImportCandidate] {
+        candidates.filter { !$0.isCovered && !processed.contains($0.id) }
+    }
+    private var covered: [ImportCandidate] {
+        candidates.filter { $0.isCovered || processed.contains($0.id) }
+    }
+    /// En mode force, meme les seances completes redeviennent selectionnables —
+    /// sauf celles qu'on vient d'ecrire, pour ne pas doubler par inadvertance.
+    private var offered: [ImportCandidate] {
+        (force ? candidates : incomplete).filter { !processed.contains($0.id) }
+    }
 
     var body: some View {
         Group {
@@ -74,14 +87,38 @@ struct HistoryImportView: View {
                 } header: {
                     Text("Déjà complètes")
                 } footer: {
-                    Text(force ? "Sélectionnables puisque l'import est forcé."
-                               : "Activez « Forcer l'import » pour les inclure quand même.")
+                    Text(processed.isEmpty
+                         ? (force ? "Sélectionnables puisque l'import est forcé."
+                                  : "Activez « Forcer l'import » pour les inclure quand même.")
+                         : "Celles que vous venez d'importer y figurent : elles ne seront pas "
+                           + "reproposées tant que cet écran reste ouvert, pour éviter tout "
+                           + "doublon.")
                 }
             }
 
             if let result {
                 Section { Text(result).font(.footnote) }
             }
+
+            Section {
+                Button("Supprimer les données écrites par cette app", role: .destructive) {
+                    confirmDelete = true
+                }
+            } footer: {
+                Text("Efface tous les échantillons de distance et de pas que SperaxWalk a "
+                     + "ajoutés à Santé, y compris ceux d'imports en double. Les données de "
+                     + "l'app officielle, du podomètre de l'iPhone et vos saisies manuelles "
+                     + "ne sont pas touchées — Santé n'autorise une app qu'à effacer les "
+                     + "siennes. Les séances redeviendront importables.")
+            }
+        }
+        .confirmationDialog("Supprimer les données écrites par SperaxWalk ?",
+                            isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Supprimer", role: .destructive) { Task { await runDelete() } }
+            Button("Annuler", role: .cancel) { }
+        } message: {
+            Text("Cela inclut les échantillons enregistrés lors de vos séances pilotées "
+                 + "par l'app, pas seulement ceux de l'import.")
         }
     }
 
@@ -164,25 +201,27 @@ struct HistoryImportView: View {
         let chosen = offered.filter { selected.contains($0.id) }
         let asked = chosen.count
         let r = await health.importHistory(chosen, force: force)
-        await scan()          // relit Sante : ce qui vient d'etre ecrit y apparait
 
-        // Le compte-rendu dit ce que Sante contient *apres* relecture, pas ce
-        // qu'on croit avoir ecrit : si des seances restent incompletes malgre
-        // l'ecriture, c'est visible ici plutot que de passer pour un import
-        // partiel qu'il faudrait relancer.
         if let e = r.error {
             result = "Échec de l'import : \(e)"
-        } else if r.written == 0 {
-            result = "Rien à écrire : ces séances étaient déjà couvertes."
         } else {
-            let rest = incomplete.count
-            result = "\(asked) séance(s) traitées, \(r.written) échantillons écrits. "
-                   + (rest == 0 ? "Tout est désormais complet."
-                                : "\(rest) séance(s) restent incomplètes — "
-                                  + "si ce sont les mêmes, Santé refuse la lecture "
-                                  + "de la distance ou des pas (Réglages → Santé → "
-                                  + "SperaxWalk).")
+            // Marquees traitees sur la foi de l'ecriture, pas de la relecture :
+            // c'est ce qui rend un second clic inoffensif.
+            processed.formUnion(chosen.map(\.id))
+            selected = []
+            result = "\(asked) séance(s) traitées, \(r.written) échantillons écrits."
+            await scan()
         }
+        working = false
+    }
+
+    private func runDelete() async {
+        working = true
+        let r = await health.deleteOwnDistanceAndSteps()
+        processed = []
+        result = r.error.map { "Échec de la suppression : \($0)" }
+            ?? "\(r.deleted) échantillon(s) écrits par l'app supprimés de Santé."
+        await scan()
         working = false
     }
 }

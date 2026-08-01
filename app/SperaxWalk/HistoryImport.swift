@@ -56,6 +56,30 @@ struct ImportCandidate: Identifiable {
 
 extension HealthStore {
 
+    /// Marque les echantillons issus de l'import, pour pouvoir les distinguer
+    /// plus tard de ceux d'une seance pilotee en direct.
+    static var importMetadata: [String: Any] { ["SperaxWalkImport": 1] }
+
+    /// Supprime tous les echantillons de distance et de pas ecrits par cette
+    /// app. HealthKit n'autorise a effacer que ses propres donnees : celles de
+    /// l'app officielle, du podometre ou saisies a la main ne sont pas
+    /// touchees. C'est le moyen de revenir a un etat propre apres un import
+    /// qui a fait des doublons.
+    func deleteOwnDistanceAndSteps() async -> (deleted: Int, error: String?) {
+        var total = 0
+        for type in [HKQuantityType(.distanceWalkingRunning), HKQuantityType(.stepCount)] {
+            let p = HKQuery.predicateForObjects(from: HKSource.default())
+            let r: (Int, String?) = await withCheckedContinuation { cont in
+                store.deleteObjects(of: type, predicate: p) { _, count, error in
+                    cont.resume(returning: (count, error?.localizedDescription))
+                }
+            }
+            total += r.0
+            if let e = r.1, !e.contains("No objects") { return (total, e) }
+        }
+        return (total, nil)
+    }
+
     /// Recense les seances importables. Ne modifie rien.
     ///
     /// Chaque seance demande deux interrogations de Sante : en serie, une
@@ -102,14 +126,16 @@ extension HealthStore {
                 samples.append(HKQuantitySample(
                     type: HKQuantityType(.distanceWalkingRunning),
                     quantity: HKQuantity(unit: .meter(), doubleValue: m),
-                    start: c.start, end: c.end))
+                    start: c.start, end: c.end,
+                    metadata: Self.importMetadata))
             }
             let s = c.stepsToWrite(force: force)
             if s > 0 {
                 samples.append(HKQuantitySample(
                     type: HKQuantityType(.stepCount),
                     quantity: HKQuantity(unit: .count(), doubleValue: Double(s)),
-                    start: c.start, end: c.end))
+                    start: c.start, end: c.end,
+                    metadata: Self.importMetadata))
             }
         }
         guard !samples.isEmpty else { return (0, nil) }
