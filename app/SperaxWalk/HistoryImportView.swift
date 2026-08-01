@@ -8,7 +8,7 @@ struct HistoryImportView: View {
 
     @State private var candidates: [ImportCandidate] = []
     @State private var selected: Set<UUID> = []
-    @State private var force = false
+    @State private var rewrite = false
     @State private var scanning = true
     @State private var working = false
     @State private var result: String?
@@ -25,10 +25,10 @@ struct HistoryImportView: View {
     private var covered: [ImportCandidate] {
         candidates.filter { $0.isCovered || processed.contains($0.id) }
     }
-    /// En mode force, meme les seances completes redeviennent selectionnables —
+    /// En reecriture, meme les seances completes redeviennent selectionnables —
     /// sauf celles qu'on vient d'ecrire, pour ne pas doubler par inadvertance.
     private var offered: [ImportCandidate] {
-        (force ? candidates : incomplete).filter { !processed.contains($0.id) }
+        (rewrite ? candidates : incomplete).filter { !processed.contains($0.id) }
     }
 
     var body: some View {
@@ -53,7 +53,7 @@ struct HistoryImportView: View {
     private var list: some View {
         List {
             Section {
-                Toggle("Forcer l'import", isOn: $force)
+                Toggle("Réécrire les séances déjà traitées", isOn: $rewrite)
                 HStack {
                     Button("Tout sélectionner") { selected = Set(offered.map(\.id)) }
                     Spacer()
@@ -62,11 +62,13 @@ struct HistoryImportView: View {
                 .font(.subheadline)
                 .buttonStyle(.borderless)
             } footer: {
-                Text(force
-                     ? "Réécrit la séance entière, y compris ce que Santé contient déjà. "
-                       + "Les totaux du jour peuvent être comptés deux fois."
-                     : "Seul ce qui manque est ajouté. Une séance déjà couverte à plus de "
-                       + "95 % est considérée comme complète.")
+                Text(rewrite
+                     ? "Efface ce que l'app avait écrit pour ces séances, puis réécrit le "
+                       + "total. À utiliser après avoir corrigé votre longueur de pas."
+                     : "Complète ce que l'app a déjà écrit pour atteindre le total de la "
+                       + "séance. Santé ne cumule pas les sources : il ne retient que la "
+                       + "plus prioritaire, d'où la nécessité que SperaxWalk passe avant "
+                       + "l'iPhone pour les pas et la distance.")
             }
 
             if !incomplete.isEmpty {
@@ -88,8 +90,8 @@ struct HistoryImportView: View {
                     Text("Déjà complètes")
                 } footer: {
                     Text(processed.isEmpty
-                         ? (force ? "Sélectionnables puisque l'import est forcé."
-                                  : "Activez « Forcer l'import » pour les inclure quand même.")
+                         ? (rewrite ? "Sélectionnables puisque la réécriture est active."
+                                    : "Activez « Réécrire » pour les refaire quand même.")
                          : "Celles que vous venez d'importer y figurent : elles ne seront pas "
                            + "reproposées tant que cet écran reste ouvert, pour éviter tout "
                            + "doublon.")
@@ -137,7 +139,7 @@ struct HistoryImportView: View {
     }
 
     private func row(_ c: ImportCandidate) -> some View {
-        let selectable = force || !c.isCovered
+        let selectable = rewrite || !c.isCovered
         let on = selected.contains(c.id)
         return Button {
             if on { selected.remove(c.id) } else { selected.insert(c.id) }
@@ -151,8 +153,8 @@ struct HistoryImportView: View {
                         .font(.subheadline.weight(.medium))
                     detail("Séance", "\(minutes(c.duration)) · \(km(c.workoutMeters)) · "
                                      + "~\(c.estimatedSteps) pas · \(Int(c.kcal)) kcal")
-                    detail("Déjà dans Santé",
-                           "\(km(c.existingMeters)) · \(c.existingSteps) pas")
+                    detail("Déjà écrit par l'app",
+                           "\(km(c.ownMeters)) · \(c.ownSteps) pas")
                     detail("Ajoutera", added(c), highlight: true)
                     Text(c.sourceName).font(.caption2).foregroundStyle(.tertiary)
                 }
@@ -172,8 +174,8 @@ struct HistoryImportView: View {
     }
 
     private func added(_ c: ImportCandidate) -> String {
-        let m = c.metersToWrite(force: force)
-        let s = c.stepsToWrite(force: force)
+        let m = c.metersToWrite(rewrite: rewrite)
+        let s = c.stepsToWrite(rewrite: rewrite)
         var parts: [String] = []
         if m > 0 { parts.append(km(m)) }
         if s > 0 { parts.append("\(s) pas") }
@@ -214,7 +216,7 @@ struct HistoryImportView: View {
         working = true
         let chosen = offered.filter { selected.contains($0.id) }
         let asked = chosen.count
-        let r = await health.importHistory(chosen, force: force)
+        let r = await health.importHistory(chosen, rewrite: rewrite)
 
         if let e = r.error {
             result = "Échec de l'import : \(e)"
