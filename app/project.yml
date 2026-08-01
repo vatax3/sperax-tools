@@ -49,6 +49,12 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: NO
         CODE_SIGN_STYLE: Automatic
+        # Equipe de signature. Elle vit ici et pas dans l'interface de Xcode :
+        # le .xcodeproj etant regenere depuis ce fichier, une selection faite
+        # dans « Signing & Capabilities » serait effacee au prochain
+        # `xcodegen generate`. Compte gratuit (Personal Team) : le profil
+        # expire au bout de 7 jours, il faut alors reinstaller l'app.
+        DEVELOPMENT_TEAM: Y383429Y3H
     dependencies:
       - sdk: HealthKit.framework
       - sdk: CoreBluetooth.framework
