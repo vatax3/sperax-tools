@@ -41,6 +41,13 @@ struct HistoryImportView: View {
         List {
             Section {
                 Toggle("Forcer l'import", isOn: $force)
+                HStack {
+                    Button("Tout sélectionner") { selected = Set(offered.map(\.id)) }
+                    Spacer()
+                    Button("Aucune") { selected = [] }
+                }
+                .font(.subheadline)
+                .buttonStyle(.borderless)
             } footer: {
                 Text(force
                      ? "Réécrit la séance entière, y compris ce que Santé contient déjà. "
@@ -129,9 +136,15 @@ struct HistoryImportView: View {
         Button {
             Task { await runImport() }
         } label: {
-            Text(selected.isEmpty ? "Sélectionnez des séances"
-                                  : "Importer \(selected.count) séance(s)")
-                .frame(maxWidth: .infinity)
+            Group {
+                if working {
+                    HStack(spacing: 8) { ProgressView(); Text("Import en cours…") }
+                } else {
+                    Text(selected.isEmpty ? "Sélectionnez des séances"
+                                          : "Importer \(selected.count) séance(s)")
+                }
+            }
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
@@ -149,8 +162,27 @@ struct HistoryImportView: View {
     private func runImport() async {
         working = true
         let chosen = offered.filter { selected.contains($0.id) }
-        result = await health.importHistory(chosen, force: force)
+        let asked = chosen.count
+        let r = await health.importHistory(chosen, force: force)
         await scan()          // relit Sante : ce qui vient d'etre ecrit y apparait
+
+        // Le compte-rendu dit ce que Sante contient *apres* relecture, pas ce
+        // qu'on croit avoir ecrit : si des seances restent incompletes malgre
+        // l'ecriture, c'est visible ici plutot que de passer pour un import
+        // partiel qu'il faudrait relancer.
+        if let e = r.error {
+            result = "Échec de l'import : \(e)"
+        } else if r.written == 0 {
+            result = "Rien à écrire : ces séances étaient déjà couvertes."
+        } else {
+            let rest = incomplete.count
+            result = "\(asked) séance(s) traitées, \(r.written) échantillons écrits. "
+                   + (rest == 0 ? "Tout est désormais complet."
+                                : "\(rest) séance(s) restent incomplètes — "
+                                  + "si ce sont les mêmes, Santé refuse la lecture "
+                                  + "de la distance ou des pas (Réglages → Santé → "
+                                  + "SperaxWalk).")
+        }
         working = false
     }
 }

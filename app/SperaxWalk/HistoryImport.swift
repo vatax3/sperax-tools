@@ -57,32 +57,44 @@ struct ImportCandidate: Identifiable {
 extension HealthStore {
 
     /// Recense les seances importables. Ne modifie rien.
+    ///
+    /// Chaque seance demande deux interrogations de Sante : en serie, une
+    /// centaine de seances rendait l'ecran interminable. Elles partent donc en
+    /// parallele.
     func scanImportable(stepLength: Double) async -> [ImportCandidate] {
         guard HKHealthStore.isHealthDataAvailable() else { return [] }
-        var out: [ImportCandidate] = []
-        for w in await pastWorkouts() {
-            let meters = distanceMeters(of: w)
-            guard meters > 0 else { continue }   // sans distance, rien a deduire
-            let existingM = await sum(HKQuantityType(.distanceWalkingRunning), unit: .meter(),
+        let workouts = await pastWorkouts()
+        return await withTaskGroup(of: ImportCandidate?.self) { group in
+            for w in workouts {
+                let meters = distanceMeters(of: w)
+                guard meters > 0 else { continue }   // sans distance, rien a deduire
+                let kcal = energyKcal(of: w)
+                group.addTask { [self] in
+                    async let m = sum(HKQuantityType(.distanceWalkingRunning), unit: .meter(),
                                       from: w.startDate, to: w.endDate)
-            let existingS = await sum(HKQuantityType(.stepCount), unit: .count(),
+                    async let s = sum(HKQuantityType(.stepCount), unit: .count(),
                                       from: w.startDate, to: w.endDate)
-            out.append(ImportCandidate(
-                id: w.uuid,
-                start: w.startDate, end: w.endDate,
-                sourceName: w.sourceRevision.source.name,
-                workoutMeters: meters,
-                kcal: energyKcal(of: w),
-                estimatedSteps: stepLength > 0 ? Int((meters / stepLength).rounded()) : 0,
-                existingMeters: existingM,
-                existingSteps: Int(existingS.rounded())))
+                    return await ImportCandidate(
+                        id: w.uuid,
+                        start: w.startDate, end: w.endDate,
+                        sourceName: w.sourceRevision.source.name,
+                        workoutMeters: meters,
+                        kcal: kcal,
+                        estimatedSteps: stepLength > 0 ? Int((meters / stepLength).rounded()) : 0,
+                        existingMeters: m,
+                        existingSteps: Int(s.rounded()))
+                }
+            }
+            var out: [ImportCandidate] = []
+            for await c in group { if let c { out.append(c) } }
+            return out.sorted { $0.start > $1.start }
         }
-        return out
     }
 
-    /// Ecrit les echantillons manquants des seances retenues.
-    @discardableResult
-    func importHistory(_ candidates: [ImportCandidate], force: Bool) async -> String {
+    /// Ecrit les echantillons manquants des seances retenues, en une seule fois.
+    /// Rend le nombre d'echantillons ecrits, ou le message d'erreur.
+    func importHistory(_ candidates: [ImportCandidate],
+                       force: Bool) async -> (written: Int, error: String?) {
         var samples: [HKSample] = []
         for c in candidates {
             let m = c.metersToWrite(force: force)
@@ -100,12 +112,12 @@ extension HealthStore {
                     start: c.start, end: c.end))
             }
         }
-        guard !samples.isEmpty else { return "Rien à importer." }
+        guard !samples.isEmpty else { return (0, nil) }
         do {
-            try await save(samples)
-            return "Importé : \(candidates.count) séance(s), \(samples.count) échantillons."
+            try await save(samples)          // un seul appel pour tout le lot
+            return (samples.count, nil)
         } catch {
-            return "Échec de l'import : \(error.localizedDescription)"
+            return (0, error.localizedDescription)
         }
     }
 
