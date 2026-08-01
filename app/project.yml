@@ -24,6 +24,12 @@ targets:
       path: SperaxWalk/Info.plist
       properties:
         UILaunchScreen: {}
+        # Sans ce mode, iOS suspend l'app des qu'elle passe en arriere-plan : le
+        # heartbeat s'arrete, la liaison au tapis gele et la seance cesse de
+        # s'accumuler. Avec lui, les notifications du tapis (4/s) reveillent
+        # l'app et entretiennent la boucle.
+        UIBackgroundModes:
+          - bluetooth-central
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSBluetoothAlwaysUsageDescription:

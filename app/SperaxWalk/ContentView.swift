@@ -36,6 +36,7 @@ struct ContentView: View {
         .task {
             treadmill.onSpeedChange = { [weak recorder] mph in recorder?.speedChanged(to: mph) }
             treadmill.onTelemetry = { [weak recorder] t in recorder?.stepsReported(t.steps) }
+            recorder.restoreIfNeeded()   // seance interrompue par une terminaison
             await health.requestAuthorization()
             let (h, m) = await health.loadBodyMetrics()
             if let h { recorder.stepLength = 0.415 * h }

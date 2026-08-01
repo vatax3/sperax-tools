@@ -3,8 +3,8 @@ import Foundation
 /// Un palier de vitesse constante. La seance est une suite de paliers, ce qui
 /// permet d'ecrire dans HealthKit des echantillons horodates plutot qu'un seul
 /// total en fin de seance.
-struct Segment: Identifiable {
-    let id = UUID()
+struct Segment: Identifiable, Codable {
+    var id = UUID()
     let start: Date
     var end: Date
     let mph: Double
@@ -30,8 +30,11 @@ struct Segment: Identifiable {
 /// Accumule la seance a partir des changements de vitesse pilotes par l'app.
 ///
 /// L'app connait la vitesse puisque c'est elle qui la commande : distance et
-/// calories sont donc integrees ici, sans dependre de la telemetrie du tapis
-/// (dont le format reste non decode).
+/// calories sont donc integrees ici. Les pas, eux, viennent du capteur du tapis.
+///
+/// La seance est ecrite sur disque a chaque changement : une marche longue peut
+/// durer plus que ce qu'iOS laisse vivre a l'app en arriere-plan, et un
+/// redemarrage ne doit pas la perdre.
 @MainActor
 final class WorkoutRecorder: ObservableObject {
 
@@ -86,11 +89,18 @@ final class WorkoutRecorder: ObservableObject {
         startDate = Date()
         now = Date()
         isRunning = true
+        startTicker()
+        persist()
+    }
+
+    private func startTicker() {
+        ticker?.invalidate()
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.isRunning else { return }
                 self.now = Date()
                 self.closeCurrentSegment(at: self.now)
+                self.persist()
             }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -106,6 +116,7 @@ final class WorkoutRecorder: ObservableObject {
         isRunning = false
         ticker?.invalidate()
         ticker = nil
+        clearPersisted()
         return (s, end, movingSegments)
     }
 
@@ -118,7 +129,9 @@ final class WorkoutRecorder: ObservableObject {
         guard isRunning else { lastRawSteps = raw; return }
         defer { lastRawSteps = raw }
         guard let last = lastRawSteps else { return }   // 1re trame : simple reference
+        guard raw != last else { return }
         deviceSteps += raw >= last ? Int(raw - last) : Int(raw)
+        persist()
     }
 
     /// A brancher sur TreadmillController.onSpeedChange.
@@ -126,6 +139,7 @@ final class WorkoutRecorder: ObservableObject {
         guard isRunning else { return }
         let t = Date()
         closeCurrentSegment(at: t)
+        defer { persist() }
         guard segments.last?.mph != mph else { return }
         segments.append(Segment(start: t, end: t, mph: mph))
     }
@@ -133,5 +147,53 @@ final class WorkoutRecorder: ObservableObject {
     private func closeCurrentSegment(at t: Date) {
         guard !segments.isEmpty else { return }
         segments[segments.count - 1].end = t
+    }
+
+    // MARK: Persistance
+
+    /// Une marche longue depasse ce qu'iOS garantit a une app en arriere-plan :
+    /// meme reveillee par le Bluetooth, elle peut etre tuee. La seance est donc
+    /// ecrite sur disque et rechargee au demarrage, sinon tout repart a zero.
+    private struct Saved: Codable {
+        let startDate: Date
+        let segments: [Segment]
+        let deviceSteps: Int
+    }
+
+    private static let key = "session.enCours"
+
+    private func persist() {
+        guard isRunning, let s = startDate else { return }
+        let snapshot = Saved(startDate: s, segments: segments, deviceSteps: deviceSteps)
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        UserDefaults.standard.set(data, forKey: Self.key)
+    }
+
+    private func clearPersisted() {
+        UserDefaults.standard.removeObject(forKey: Self.key)
+    }
+
+    /// A appeler au lancement. Reprend une seance interrompue par une
+    /// terminaison de l'app.
+    ///
+    /// Le temps pendant lequel l'app etait morte est **perdu** : on ne peut pas
+    /// savoir si le tapis a continue de tourner. Le dernier palier reste donc
+    /// borne a son dernier horodatage connu, et l'accumulation reprend
+    /// maintenant — mieux vaut sous-estimer que d'inventer de la distance.
+    func restoreIfNeeded() {
+        guard !isRunning,
+              let data = UserDefaults.standard.data(forKey: Self.key),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data),
+              !saved.segments.isEmpty else { return }
+        startDate = saved.startDate
+        segments = saved.segments
+        deviceSteps = saved.deviceSteps
+        lastRawSteps = nil          // le compteur du tapis a pu repartir de zero
+        now = Date()
+        isRunning = true
+        // La marche a pu s'arreter pendant l'interruption : on repart a l'arret,
+        // le prochain changement de vitesse ouvrira un nouveau palier.
+        segments.append(Segment(start: Date(), end: Date(), mph: 0))
+        startTicker()
     }
 }

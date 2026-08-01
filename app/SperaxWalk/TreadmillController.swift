@@ -44,6 +44,7 @@ final class TreadmillController: NSObject, ObservableObject {
     private var writeChar: CBCharacteristic?
     private var reassembler = Reassembler()
     private var heartbeat: Timer?
+    private var lastHeartbeat = Date.distantPast
 
     /// Appele a chaque changement de vitesse effectif, pour l'enregistreur de seance.
     var onSpeedChange: ((Double) -> Void)?
@@ -52,7 +53,11 @@ final class TreadmillController: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        central = CBCentralManager(delegate: self, queue: .main)
+        // L'identifiant de restauration permet a iOS de relancer l'app en
+        // arriere-plan quand le tapis emet, meme apres l'avoir tuee.
+        central = CBCentralManager(delegate: self, queue: .main,
+                                   options: [CBCentralManagerOptionRestoreIdentifierKey:
+                                                "com.valentin.SperaxWalk.central"])
     }
 
     // MARK: Commandes
@@ -93,10 +98,22 @@ final class TreadmillController: NSObject, ObservableObject {
         p.writeValue(data, for: w, type: .withoutResponse)
     }
 
+    /// Le heartbeat s'auto-entretient : chaque trame de telemetrie recue en
+    /// declenche le suivant. C'est ce qui le fait survivre a l'arriere-plan, ou
+    /// aucun `Timer` ne se declenche — l'app n'y reprend la main que sur
+    /// evenement BLE. Le `Timer` ne sert plus qu'a amorcer la boucle et a la
+    /// relancer si une trame se perd.
+    private func sendHeartbeat() {
+        guard Date().timeIntervalSince(lastHeartbeat) >= 0.2 else { return }
+        lastHeartbeat = Date()
+        send(Proto.heartbeat)
+    }
+
     private func startHeartbeat() {
         heartbeat?.invalidate()
+        sendHeartbeat()
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.send(Proto.heartbeat) }
+            MainActor.assumeIsolated { self?.sendHeartbeat() }
         }
         RunLoop.main.add(t, forMode: .common)   // continue pendant le scroll de l'UI
         heartbeat = t
@@ -117,10 +134,29 @@ final class TreadmillController: NSObject, ObservableObject {
 
 extension TreadmillController: CBCentralManagerDelegate {
 
+    /// iOS relance l'app en arriere-plan sur evenement BLE et lui rend le
+    /// peripherique deja connecte : on le reprend au lieu de rescanner.
+    nonisolated func centralManager(_ c: CBCentralManager,
+                                    willRestoreState dict: [String: Any]) {
+        MainActor.assumeIsolated {
+            guard let restored = dict[CBCentralManagerRestoredStatePeripheralsKey]
+                    as? [CBPeripheral], let p = restored.first else { return }
+            peripheral = p
+            p.delegate = self
+            state = p.state == .connected ? .connecting : .scanning
+        }
+    }
+
     nonisolated func centralManagerDidUpdateState(_ c: CBCentralManager) {
         MainActor.assumeIsolated {
             switch c.state {
             case .poweredOn:
+                // Liaison restauree : reprendre la decouverte GATT plutot que rescanner.
+                if let p = peripheral, p.state == .connected {
+                    state = .connecting
+                    p.discoverServices([serviceUUID])
+                    return
+                }
                 state = .scanning
                 c.scanForPeripherals(withServices: nil)
             case .poweredOff: teardown(nil); state = .bluetoothOff
@@ -198,6 +234,7 @@ extension TreadmillController: CBPeripheralDelegate {
                 if let t = Proto.telemetry(m) {
                     telemetry = t
                     onTelemetry?(t)
+                    sendHeartbeat()   // entretient la boucle, y compris en arriere-plan
                 }
             }
         }
