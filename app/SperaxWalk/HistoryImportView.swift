@@ -1,19 +1,22 @@
 import SwiftUI
 
-/// Rien n'est ecrit sans passer par cet ecran : on montre d'abord ce qui serait
-/// ajoute a chaque seance, et ce qui est deja couvert et pourquoi.
+/// Rien n'est ecrit sans passer par cet ecran : chaque seance montre ce qu'elle
+/// contient, ce que Sante en connait deja, et ce qui serait ajoute.
 struct HistoryImportView: View {
     @ObservedObject var health: HealthStore
     let stepLength: Double
 
     @State private var candidates: [ImportCandidate] = []
     @State private var selected: Set<UUID> = []
+    @State private var force = false
     @State private var scanning = true
     @State private var working = false
     @State private var result: String?
 
-    private var importable: [ImportCandidate] { candidates.filter(\.isUseful) }
-    private var covered: [ImportCandidate] { candidates.filter { !$0.isUseful } }
+    private var incomplete: [ImportCandidate] { candidates.filter { !$0.isCovered } }
+    private var covered: [ImportCandidate] { candidates.filter(\.isCovered) }
+    /// En mode force, meme les seances completes redeviennent selectionnables.
+    private var offered: [ImportCandidate] { force ? candidates : incomplete }
 
     var body: some View {
         Group {
@@ -30,38 +33,45 @@ struct HistoryImportView: View {
         }
         .navigationTitle("Importer l'historique")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { if !importable.isEmpty { importBar } }
+        .safeAreaInset(edge: .bottom) { if !candidates.isEmpty { importBar } }
         .task { await scan() }
     }
 
     private var list: some View {
         List {
-            if !importable.isEmpty {
+            Section {
+                Toggle("Forcer l'import", isOn: $force)
+            } footer: {
+                Text(force
+                     ? "Réécrit la séance entière, y compris ce que Santé contient déjà. "
+                       + "Les totaux du jour peuvent être comptés deux fois."
+                     : "Seul ce qui manque est ajouté. Une séance déjà couverte à plus de "
+                       + "95 % est considérée comme complète.")
+            }
+
+            if !incomplete.isEmpty {
                 Section {
-                    ForEach(importable) { c in row(c) }
+                    ForEach(incomplete) { row($0) }
                 } header: {
-                    Text("À importer")
+                    Text("Incomplètes")
                 } footer: {
                     Text("Les pas sont estimés à partir de la distance et de votre longueur "
-                         + "de pas : ces séances sont antérieures, le compteur du tapis n'est "
-                         + "plus consultable pour elles.")
+                         + "de pas (\(String(format: "%.2f", stepLength)) m) : ces séances sont "
+                         + "antérieures, le compteur du tapis n'est plus consultable pour elles.")
                 }
             }
+
             if !covered.isEmpty {
                 Section {
-                    ForEach(covered) { c in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(title(c)).font(.subheadline)
-                            Text(c.skipped ?? "").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    ForEach(covered) { row($0) }
                 } header: {
-                    Text("Ignorées")
+                    Text("Déjà complètes")
                 } footer: {
-                    Text("Déjà couvertes par des données existantes — les réimporter les "
-                         + "compterait deux fois.")
+                    Text(force ? "Sélectionnables puisque l'import est forcé."
+                               : "Activez « Forcer l'import » pour les inclure quand même.")
                 }
             }
+
             if let result {
                 Section { Text(result).font(.footnote) }
             }
@@ -69,20 +79,51 @@ struct HistoryImportView: View {
     }
 
     private func row(_ c: ImportCandidate) -> some View {
-        Button {
-            if selected.contains(c.id) { selected.remove(c.id) } else { selected.insert(c.id) }
+        let selectable = force || !c.isCovered
+        let on = selected.contains(c.id)
+        return Button {
+            if on { selected.remove(c.id) } else { selected.insert(c.id) }
         } label: {
-            HStack {
-                Image(systemName: selected.contains(c.id) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected.contains(c.id) ? Color.accentColor : .secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title(c)).font(.subheadline)
-                    Text(c.summary).font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(c.start.formatted(date: .abbreviated, time: .shortened))
+                        .font(.subheadline.weight(.medium))
+                    detail("Séance", "\(minutes(c.duration)) · \(km(c.workoutMeters)) · "
+                                     + "~\(c.estimatedSteps) pas · \(Int(c.kcal)) kcal")
+                    detail("Déjà dans Santé",
+                           "\(km(c.existingMeters)) · \(c.existingSteps) pas")
+                    detail("Ajoutera", added(c), highlight: true)
+                    Text(c.sourceName).font(.caption2).foregroundStyle(.tertiary)
                 }
             }
         }
         .buttonStyle(.plain)
+        .disabled(!selectable)
+        .opacity(selectable ? 1 : 0.5)
     }
+
+    private func detail(_ label: String, _ value: String, highlight: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.caption.monospacedDigit())
+                .foregroundStyle(highlight ? Color.accentColor : .primary)
+        }
+    }
+
+    private func added(_ c: ImportCandidate) -> String {
+        let m = c.metersToWrite(force: force)
+        let s = c.stepsToWrite(force: force)
+        var parts: [String] = []
+        if m > 0 { parts.append(km(m)) }
+        if s > 0 { parts.append("\(s) pas") }
+        return parts.isEmpty ? "rien" : parts.joined(separator: " · ")
+    }
+
+    private func km(_ m: Double) -> String { String(format: "%.2f km", m / 1000) }
+    private func minutes(_ t: TimeInterval) -> String { "\(Int(t / 60)) min" }
 
     private var importBar: some View {
         Button {
@@ -99,24 +140,17 @@ struct HistoryImportView: View {
         .background(.bar)
     }
 
-    private func title(_ c: ImportCandidate) -> String {
-        let d = c.start.formatted(date: .abbreviated, time: .shortened)
-        let mn = Int(c.duration / 60)
-        return "\(d) · \(mn) min · \(c.sourceName)"
-    }
-
     private func scan() async {
         candidates = await health.scanImportable(stepLength: stepLength)
-        selected = Set(candidates.filter(\.isUseful).map(\.id))   // tout coche par defaut
+        selected = Set(incomplete.map(\.id))   // le manque est coche, le reste non
         scanning = false
     }
 
     private func runImport() async {
         working = true
-        let chosen = importable.filter { selected.contains($0.id) }
-        result = await health.importHistory(chosen)
-        await scan()          // relit Sante : les seances importees passent en « Ignorées »
-        selected = []
+        let chosen = offered.filter { selected.contains($0.id) }
+        result = await health.importHistory(chosen, force: force)
+        await scan()          // relit Sante : ce qui vient d'etre ecrit y apparait
         working = false
     }
 }

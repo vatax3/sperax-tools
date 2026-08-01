@@ -2,48 +2,55 @@ import Foundation
 import HealthKit
 
 /// Une seance passee, ecrite dans Sante par l'app officielle, a laquelle il
-/// manque les echantillons qui alimentent les totaux du jour.
+/// manque tout ou partie des echantillons qui alimentent les totaux du jour.
 ///
 /// L'app officielle enregistre un `HKWorkout` avec sa distance et ses calories,
 /// mais aucun `HKQuantitySample` independant : la seance est visible dans
-/// « Exercices » sans jamais compter dans les totaux quotidiens. L'import comble
-/// ce trou a posteriori.
+/// « Exercices » sans jamais compter dans les totaux quotidiens.
+///
+/// La detection compare des **quantites**, pas de simples presences. Tester
+/// l'existence d'un echantillon chevauchant la seance ecartait presque tout :
+/// le podometre de l'iPhone enregistre des pas en continu, et quelques pas
+/// parasites en debut ou fin de seance suffisaient a la declarer complete. On
+/// mesure donc ce qui est deja la, et on ne propose que le manque.
 struct ImportCandidate: Identifiable {
     let id: UUID
     let start: Date
     let end: Date
     let sourceName: String
-    let meters: Double
+    let workoutMeters: Double
+    let kcal: Double
     /// Deduits de la distance : le `HKWorkout` ne porte pas de compte de pas, et
-    /// la telemetrie du tapis n'existe plus pour ces seances passees.
+    /// la telemetrie du tapis n'est plus consultable pour ces seances passees.
     let estimatedSteps: Int
-    /// Des echantillons de ce type existent deja sur l'intervalle, quelle qu'en
-    /// soit la source — seance deja importee, marche saisie a la main, ou
-    /// podometre de l'iPhone qui tournait dans la poche.
-    let hasDistance: Bool
-    let hasSteps: Bool
+    /// Ce que Sante contient deja sur l'intervalle, toutes sources confondues.
+    let existingMeters: Double
+    let existingSteps: Int
 
     var duration: TimeInterval { end.timeIntervalSince(start) }
-    var willWriteDistance: Bool { !hasDistance && meters > 0 }
-    var willWriteSteps: Bool { !hasSteps && estimatedSteps > 0 }
-    var isUseful: Bool { willWriteDistance || willWriteSteps }
+    var missingMeters: Double { max(0, workoutMeters - existingMeters) }
+    var missingSteps: Int { max(0, estimatedSteps - existingSteps) }
 
-    var summary: String {
-        var parts: [String] = []
-        if willWriteDistance { parts.append(String(format: "%.2f km", meters / 1000)) }
-        if willWriteSteps { parts.append("\(estimatedSteps) pas") }
-        return parts.isEmpty ? "rien a ajouter" : "ajoute " + parts.joined(separator: " + ")
+    /// Une marge de 5 % evite de proposer un import pour un residu d'arrondi.
+    private static let tolerance = 0.05
+    var distanceComplete: Bool {
+        workoutMeters <= 0 || missingMeters <= workoutMeters * Self.tolerance
     }
+    var stepsComplete: Bool {
+        estimatedSteps <= 0 || Double(missingSteps) <= Double(estimatedSteps) * Self.tolerance
+    }
+    var isCovered: Bool { distanceComplete && stepsComplete }
 
-    /// Ce qui est deja couvert, pour que l'ecran d'import l'explique plutot que
-    /// de simplement omettre la ligne.
-    var skipped: String? {
-        switch (hasDistance, hasSteps) {
-        case (true, true): return "deja complete"
-        case (true, false): return "distance deja presente"
-        case (false, true): return "pas deja comptes (podometre ou saisie manuelle)"
-        case (false, false): return nil
-        }
+    /// En mode force, on reecrit la seance entiere sans tenir compte de
+    /// l'existant — au risque assume de doubler des totaux.
+    func metersToWrite(force: Bool) -> Double {
+        force ? workoutMeters : (distanceComplete ? 0 : missingMeters)
+    }
+    func stepsToWrite(force: Bool) -> Int {
+        force ? estimatedSteps : (stepsComplete ? 0 : missingSteps)
+    }
+    func isUseful(force: Bool) -> Bool {
+        metersToWrite(force: force) > 0 || stepsToWrite(force: force) > 0
     }
 }
 
@@ -54,44 +61,46 @@ extension HealthStore {
         guard HKHealthStore.isHealthDataAvailable() else { return [] }
         var out: [ImportCandidate] = []
         for w in await pastWorkouts() {
-            // Nos propres seances portent deja leurs echantillons : elles seront
-            // ecartees par les tests ci-dessous, inutile de les traiter a part.
             let meters = distanceMeters(of: w)
-            guard meters > 0 else { continue }
-            let hasD = await hasSamples(HKQuantityType(.distanceWalkingRunning),
-                                        from: w.startDate, to: w.endDate)
-            let hasS = await hasSamples(HKQuantityType(.stepCount),
-                                        from: w.startDate, to: w.endDate)
+            guard meters > 0 else { continue }   // sans distance, rien a deduire
+            let existingM = await sum(HKQuantityType(.distanceWalkingRunning), unit: .meter(),
+                                      from: w.startDate, to: w.endDate)
+            let existingS = await sum(HKQuantityType(.stepCount), unit: .count(),
+                                      from: w.startDate, to: w.endDate)
             out.append(ImportCandidate(
                 id: w.uuid,
                 start: w.startDate, end: w.endDate,
                 sourceName: w.sourceRevision.source.name,
-                meters: meters,
+                workoutMeters: meters,
+                kcal: energyKcal(of: w),
                 estimatedSteps: stepLength > 0 ? Int((meters / stepLength).rounded()) : 0,
-                hasDistance: hasD, hasSteps: hasS))
+                existingMeters: existingM,
+                existingSteps: Int(existingS.rounded())))
         }
         return out
     }
 
     /// Ecrit les echantillons manquants des seances retenues.
     @discardableResult
-    func importHistory(_ candidates: [ImportCandidate]) async -> String {
+    func importHistory(_ candidates: [ImportCandidate], force: Bool) async -> String {
         var samples: [HKSample] = []
         for c in candidates {
-            if c.willWriteDistance {
+            let m = c.metersToWrite(force: force)
+            if m > 0 {
                 samples.append(HKQuantitySample(
                     type: HKQuantityType(.distanceWalkingRunning),
-                    quantity: HKQuantity(unit: .meter(), doubleValue: c.meters),
+                    quantity: HKQuantity(unit: .meter(), doubleValue: m),
                     start: c.start, end: c.end))
             }
-            if c.willWriteSteps {
+            let s = c.stepsToWrite(force: force)
+            if s > 0 {
                 samples.append(HKQuantitySample(
                     type: HKQuantityType(.stepCount),
-                    quantity: HKQuantity(unit: .count(), doubleValue: Double(c.estimatedSteps)),
+                    quantity: HKQuantity(unit: .count(), doubleValue: Double(s)),
                     start: c.start, end: c.end))
             }
         }
-        guard !samples.isEmpty else { return "Rien a importer." }
+        guard !samples.isEmpty else { return "Rien à importer." }
         do {
             try await save(samples)
             return "Importé : \(candidates.count) séance(s), \(samples.count) échantillons."
@@ -113,14 +122,16 @@ extension HealthStore {
         }
     }
 
-    /// Y a-t-il deja au moins un echantillon de ce type sur l'intervalle,
-    /// toutes sources confondues.
-    private func hasSamples(_ type: HKQuantityType, from: Date, to: Date) async -> Bool {
+    /// Total deja present sur l'intervalle. Un echantillon a cheval sur une
+    /// borne est compte entierement : l'estimation penche donc vers « deja
+    /// couvert », ce qui protege du double comptage.
+    private func sum(_ type: HKQuantityType, unit: HKUnit,
+                     from: Date, to: Date) async -> Double {
         await withCheckedContinuation { cont in
             let p = HKQuery.predicateForSamples(withStart: from, end: to, options: [])
-            let q = HKSampleQuery(sampleType: type, predicate: p,
-                                  limit: 1, sortDescriptors: nil) { _, samples, _ in
-                cont.resume(returning: !(samples ?? []).isEmpty)
+            let q = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: p,
+                                      options: .cumulativeSum) { _, stats, _ in
+                cont.resume(returning: stats?.sumQuantity()?.doubleValue(for: unit) ?? 0)
             }
             store.execute(q)
         }
@@ -129,16 +140,26 @@ extension HealthStore {
     /// La distance vit soit dans les statistiques de la seance, soit — pour les
     /// seances ecrites par les apps plus anciennes — dans son total.
     private func distanceMeters(of w: HKWorkout) -> Double {
-        let type = HKQuantityType(.distanceWalkingRunning)
-        if let s = w.statistics(for: type)?.sumQuantity() {
+        if let s = w.statistics(for: HKQuantityType(.distanceWalkingRunning))?.sumQuantity() {
             return s.doubleValue(for: .meter())
         }
         return legacyTotalDistance(w)?.doubleValue(for: .meter()) ?? 0
     }
 
+    private func energyKcal(of w: HKWorkout) -> Double {
+        if let s = w.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity() {
+            return s.doubleValue(for: .kilocalorie())
+        }
+        return legacyTotalEnergy(w)?.doubleValue(for: .kilocalorie()) ?? 0
+    }
+
     @available(iOS, deprecated: 18.0,
-               message: "totalDistance est le seul acces pour les seances ecrites avant iOS 18")
+               message: "seul acces pour les seances ecrites avant iOS 18")
     private func legacyTotalDistance(_ w: HKWorkout) -> HKQuantity? { w.totalDistance }
+
+    @available(iOS, deprecated: 18.0,
+               message: "seul acces pour les seances ecrites avant iOS 18")
+    private func legacyTotalEnergy(_ w: HKWorkout) -> HKQuantity? { w.totalEnergyBurned }
 
     private func save(_ samples: [HKSample]) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
