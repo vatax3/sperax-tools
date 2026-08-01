@@ -212,6 +212,9 @@ struct SettingsView: View {
                 Section {
                     Toggle("Distance", isOn: $health.writeDistance)
                     Toggle("Pas", isOn: $health.writeSteps)
+                    NavigationLink("Importer l'historique…") {
+                        HistoryImportView(health: health, stepLength: recorder.stepLength)
+                    }
                 } header: {
                     Text("Écriture dans Santé")
                 } footer: {

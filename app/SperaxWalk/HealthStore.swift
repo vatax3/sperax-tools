@@ -25,7 +25,8 @@ final class HealthStore: ObservableObject {
     @Published var writeSteps = true
     @Published var writeDistance = true
 
-    private let store = HKHealthStore()
+    /// Non prive : l'import de l'historique vit dans HistoryImport.swift.
+    let store = HKHealthStore()
 
     private var shareTypes: Set<HKSampleType> {
         var s: Set<HKSampleType> = [HKObjectType.workoutType()]
@@ -35,8 +36,13 @@ final class HealthStore: ObservableObject {
         return s
     }
 
+    /// Les seances et les echantillons existants sont lus pour l'import de
+    /// l'historique : reperer les seances de l'app officielle, et surtout
+    /// savoir ce qui est deja couvert pour ne rien compter deux fois.
     private var readTypes: Set<HKObjectType> {
-        [HKQuantityType(.height), HKQuantityType(.bodyMass)]
+        [HKQuantityType(.height), HKQuantityType(.bodyMass),
+         HKObjectType.workoutType(),
+         HKQuantityType(.distanceWalkingRunning), HKQuantityType(.stepCount)]
     }
 
     // MARK: Autorisation
