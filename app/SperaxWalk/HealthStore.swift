@@ -1,0 +1,140 @@
+import Foundation
+import HealthKit
+
+/// Ecriture des seances dans Sante.
+///
+/// Raison d'etre de l'app : l'app officielle SPX Fitness ne demande la permission
+/// d'ecriture que sur la categorie « Exercices ». Elle enregistre donc un
+/// HKWorkout, mais aucun echantillon independant de pas ou de distance — d'ou des
+/// totaux quotidiens qui ignorent les seances de tapis. Ici on demande en plus
+/// stepCount et distanceWalkingRunning, et on ecrit des HKQuantitySample horodates
+/// palier par palier, qui eux alimentent bien les totaux du jour.
+@MainActor
+final class HealthStore: ObservableObject {
+
+    enum Status: Equatable {
+        case unavailable, needsAuthorization, authorized, denied(String)
+    }
+
+    @Published private(set) var status: Status = .needsAuthorization
+    @Published private(set) var lastSaveMessage: String?
+
+    /// L'iPhone compte deja les pas via son podometre quand on le porte. Ecrire
+    /// en plus les pas du tapis peut donc les compter en double si le telephone
+    /// est en poche. Desactivable pour cette raison.
+    @Published var writeSteps = true
+    @Published var writeDistance = true
+
+    private let store = HKHealthStore()
+
+    private var shareTypes: Set<HKSampleType> {
+        var s: Set<HKSampleType> = [HKObjectType.workoutType()]
+        s.insert(HKQuantityType(.activeEnergyBurned))
+        s.insert(HKQuantityType(.distanceWalkingRunning))
+        s.insert(HKQuantityType(.stepCount))
+        return s
+    }
+
+    private var readTypes: Set<HKObjectType> {
+        [HKQuantityType(.height), HKQuantityType(.bodyMass)]
+    }
+
+    // MARK: Autorisation
+
+    func requestAuthorization() async {
+        guard HKHealthStore.isHealthDataAvailable() else { status = .unavailable; return }
+        do {
+            try await store.requestAuthorization(toShare: shareTypes, read: readTypes)
+            // requestAuthorization reussit meme si l'utilisateur refuse : on verifie
+            // explicitement ce qui est reellement partageable.
+            let refused = shareTypes.filter { store.authorizationStatus(for: $0) != .sharingAuthorized }
+            status = refused.isEmpty ? .authorized
+                : .denied(refused.map { readableName($0) }.sorted().joined(separator: ", "))
+        } catch {
+            status = .denied(error.localizedDescription)
+        }
+    }
+
+    private func readableName(_ t: HKSampleType) -> String {
+        switch t {
+        case HKObjectType.workoutType(): return "Exercices"
+        case HKQuantityType(.stepCount): return "Pas"
+        case HKQuantityType(.distanceWalkingRunning): return "Distance"
+        case HKQuantityType(.activeEnergyBurned): return "Énergie active"
+        default: return t.identifier
+        }
+    }
+
+    /// Pre-remplit taille et masse depuis Sante, pour que pas et calories partent
+    /// de valeurs justes plutot que de defauts arbitraires.
+    func loadBodyMetrics() async -> (heightMeters: Double?, bodyMassKg: Double?) {
+        async let h = mostRecent(HKQuantityType(.height), unit: .meter())
+        async let m = mostRecent(HKQuantityType(.bodyMass), unit: .gramUnit(with: .kilo))
+        return (await h, await m)
+    }
+
+    private func mostRecent(_ type: HKQuantityType, unit: HKUnit) async -> Double? {
+        await withCheckedContinuation { cont in
+            let sort = [NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)]
+            let q = HKSampleQuery(sampleType: type, predicate: nil, limit: 1, sortDescriptors: sort) { _, samples, _ in
+                cont.resume(returning: (samples?.first as? HKQuantitySample)?.quantity.doubleValue(for: unit))
+            }
+            store.execute(q)
+        }
+    }
+
+    // MARK: Ecriture
+
+    func save(start: Date, end: Date, segments: [Segment],
+              stepLength: Double, bodyMass: Double) async {
+        guard !segments.isEmpty else {
+            lastSaveMessage = "Séance vide, rien à enregistrer."
+            return
+        }
+        let config = HKWorkoutConfiguration()
+        config.activityType = .walking
+        config.locationType = .indoor
+
+        let builder = HKWorkoutBuilder(healthStore: store, configuration: config, device: .local())
+        var samples: [HKSample] = []
+
+        for seg in segments {
+            let energy = seg.kcal(bodyMassKg: bodyMass)
+            if energy > 0 {
+                samples.append(HKQuantitySample(
+                    type: HKQuantityType(.activeEnergyBurned),
+                    quantity: HKQuantity(unit: .kilocalorie(), doubleValue: energy),
+                    start: seg.start, end: seg.end))
+            }
+            if writeDistance, seg.meters > 0 {
+                samples.append(HKQuantitySample(
+                    type: HKQuantityType(.distanceWalkingRunning),
+                    quantity: HKQuantity(unit: .meter(), doubleValue: seg.meters),
+                    start: seg.start, end: seg.end))
+            }
+            if writeSteps {
+                // stepCount doit etre entier : on arrondit par palier.
+                let n = seg.steps(stepLengthMeters: stepLength).rounded()
+                if n >= 1 {
+                    samples.append(HKQuantitySample(
+                        type: HKQuantityType(.stepCount),
+                        quantity: HKQuantity(unit: .count(), doubleValue: n),
+                        start: seg.start, end: seg.end))
+                }
+            }
+        }
+
+        do {
+            try await builder.beginCollection(at: start)
+            if !samples.isEmpty { try await builder.addSamples(samples) }
+            try await builder.endCollection(at: end)
+            _ = try await builder.finishWorkout()
+
+            let km = segments.reduce(0) { $0 + $1.meters } / 1000
+            lastSaveMessage = String(format: "Enregistré : %.2f km, %d échantillons.",
+                                     km, samples.count)
+        } catch {
+            lastSaveMessage = "Échec de l'enregistrement : \(error.localizedDescription)"
+        }
+    }
+}

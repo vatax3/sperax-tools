@@ -1,0 +1,18 @@
+# binaires compiles des outils CLI
+/sperax-sniff
+/sperax-test
+
+# projet Xcode genere par XcodeGen depuis app/project.yml
+app/*.xcodeproj/
+app/*.xcworkspace/
+# idem : XcodeGen reecrit ces deux fichiers a chaque generation, les clefs
+# vivent dans project.yml
+app/SperaxWalk/Info.plist
+app/SperaxWalk/SperaxWalk.entitlements
+
+# Xcode
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+.DS_Store
