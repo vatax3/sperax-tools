@@ -35,6 +35,8 @@ final class HeartRateSensor: NSObject, ObservableObject {
     @Published private(set) var heartRate: Double?
     @Published private(set) var batteryLevel: Int?
     @Published private(set) var savedName: String?
+    /// Detail technique (service 180D, abonnement 2A37, derniere trame brute).
+    @Published private(set) var diagnostic: String = ""
 
     var isConnected: Bool {
         if case .connected = state { return true }
@@ -244,7 +246,17 @@ extension HeartRateSensor: CBCentralManagerDelegate {
 extension HeartRateSensor: CBPeripheralDelegate {
     nonisolated func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
         MainActor.assumeIsolated {
-            for s in p.services ?? [] {
+            if let error {
+                diagnostic = "Erreur services : \(error.localizedDescription)"
+                return
+            }
+            let services = p.services ?? []
+            if !services.contains(where: { $0.uuid == hrServiceUUID }) {
+                diagnostic = "Service cardio 0x180D absent sur ce périphérique"
+            } else {
+                diagnostic = "Service 0x180D trouvé, lecture des caractéristiques…"
+            }
+            for s in services {
                 if s.uuid == hrServiceUUID {
                     p.discoverCharacteristics([hrMeasurementUUID], for: s)
                 } else if s.uuid == batteryServiceUUID {
@@ -257,9 +269,15 @@ extension HeartRateSensor: CBPeripheralDelegate {
     nonisolated func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService,
                                 error: Error?) {
         MainActor.assumeIsolated {
+            if let error {
+                diagnostic = "Erreur caractéristiques : \(error.localizedDescription)"
+                return
+            }
             for ch in s.characteristics ?? [] {
                 if ch.uuid == hrMeasurementUUID {
+                    diagnostic = "Abonnement 0x2A37…"
                     p.setNotifyValue(true, for: ch)
+                    if ch.properties.contains(.read) { p.readValue(for: ch) }
                 } else if ch.uuid == batteryLevelUUID {
                     p.readValue(for: ch)
                 }
@@ -267,13 +285,40 @@ extension HeartRateSensor: CBPeripheralDelegate {
         }
     }
 
+    nonisolated func peripheral(_ p: CBPeripheral,
+                                didUpdateNotificationStateFor ch: CBCharacteristic,
+                                error: Error?) {
+        MainActor.assumeIsolated {
+            guard ch.uuid == hrMeasurementUUID else { return }
+            if let error {
+                diagnostic = "Abonnement 0x2A37 refusé : \(error.localizedDescription)"
+            } else if ch.isNotifying {
+                diagnostic = "Abonné à 0x2A37 · en attente de mesure (activez « Partage FC » sur Fitbit)"
+            } else {
+                diagnostic = "Notifications 0x2A37 inactives"
+            }
+        }
+    }
+
     nonisolated func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic,
                                 error: Error?) {
-        guard let v = ch.value else { return }
         MainActor.assumeIsolated {
-            if ch.uuid == hrMeasurementUUID, let bpm = Self.parseHeartRate(v) {
-                heartRate = bpm
-                onHeartRate?(bpm)
+            if let error {
+                if ch.uuid == hrMeasurementUUID {
+                    diagnostic = "Erreur lecture 0x2A37 : \(error.localizedDescription)"
+                }
+                return
+            }
+            guard let v = ch.value else { return }
+            if ch.uuid == hrMeasurementUUID {
+                let rawHex = v.map { String(format: "%02X", $0) }.joined(separator: " ")
+                if let bpm = Self.parseHeartRate(v) {
+                    heartRate = bpm
+                    diagnostic = "Trame 0x2A37 : \(rawHex) (\(Int(bpm.rounded())) bpm)"
+                    onHeartRate?(bpm)
+                } else {
+                    diagnostic = "Trame 0x2A37 : \(rawHex) (0 bpm / capteur non prêt)"
+                }
             } else if ch.uuid == batteryLevelUUID, let first = v.first {
                 batteryLevel = Int(first)
             }

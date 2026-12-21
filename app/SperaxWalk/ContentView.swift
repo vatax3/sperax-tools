@@ -223,9 +223,10 @@ struct ContentView: View {
                             .font(.title3.weight(.semibold)).monospacedDigit()
                             .foregroundStyle(.secondary)
                         Text(hrSensor.isConnected
-                             ? "En attente du pouls…"
+                             ? (hrSensor.diagnostic.isEmpty ? "En attente du pouls…" : hrSensor.diagnostic)
                              : "Fréquence cardiaque · toucher pour connecter un capteur")
                             .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                 }
                 Spacer()
@@ -566,6 +567,11 @@ private struct HeartRateSensorView: View {
         List {
             Section("État") {
                 LabeledContent("Statut", value: sensor.state.label)
+                if !sensor.diagnostic.isEmpty {
+                    Text(sensor.diagnostic)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
                 if let bpm = sensor.heartRate {
                     LabeledContent("Pouls en direct", value: "\(Int(bpm.rounded())) bpm")
                 }
