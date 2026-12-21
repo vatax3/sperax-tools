@@ -38,9 +38,12 @@ final class WalkActivityController {
     func update(_ state: WalkAttributes.ContentState) {
         guard let a = activity, state != last else { return }
         let important = last.map {
-            $0.mph != state.mph || $0.paused != state.paused || $0.connected != state.connected
+            $0.mph != state.mph || $0.paused != state.paused
+                || $0.connected != state.connected
+                || ($0.bpm == nil) != (state.bpm == nil)
         } ?? true
-        guard important || Date().timeIntervalSince(lastPush) >= 10 else { return }
+        let minInterval: TimeInterval = (state.bpm != last?.bpm) ? 5 : 10
+        guard important || Date().timeIntervalSince(lastPush) >= minInterval else { return }
         last = state
         lastPush = Date()
         let c = content(state)

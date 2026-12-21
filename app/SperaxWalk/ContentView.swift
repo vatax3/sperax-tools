@@ -15,6 +15,7 @@ struct ContentView: View {
 
     @State private var showingSettings = false
     @State private var showingProgramEditor = false
+    @State private var showingHRSensor = false
     @State private var saving = false
 
     var body: some View {
@@ -54,6 +55,12 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showingProgramEditor) {
                 CustomProgramEditorView(coach: coach, kmh: kmh)
+            }
+            .sheet(isPresented: $showingHRSensor) {
+                NavigationStack {
+                    HeartRateSensorView(sensor: hrSensor)
+                        .toolbar { Button("OK") { showingHRSensor = false } }
+                }
             }
         }
         .task {
@@ -192,13 +199,47 @@ struct ContentView: View {
                      String(Int(recorder.steps.rounded())))
                 stat("Calories", String(format: "%.0f kcal", recorder.kcal))
             }
-            if let bpm = AppModel.shared.currentHeartRate {
-                GridRow {
-                    stat(AppModel.shared.heartRateSourceLabel, String(format: "%.0f bpm", bpm))
-                        .gridCellColumns(2)
-                }
+            GridRow {
+                heartRateTile.gridCellColumns(2)
             }
         }
+    }
+
+    private var heartRateTile: some View {
+        Button { showingHRSensor = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "heart.fill")
+                    .font(.title2)
+                    .foregroundStyle(AppModel.shared.currentHeartRate != nil ? .red : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let bpm = AppModel.shared.currentHeartRate {
+                        Text("\(Int(bpm.rounded())) bpm")
+                            .font(.title3.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(.primary)
+                        Text(AppModel.shared.heartRateSourceLabel)
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("— bpm")
+                            .font(.title3.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Text(hrSensor.isConnected
+                             ? "En attente du pouls…"
+                             : "Fréquence cardiaque · toucher pour connecter un capteur")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if let bat = hrSensor.batteryLevel, watch.heartRate == nil {
+                    Text("\(bat) %").font(.caption2).foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
     }
 
     /// Choix du programme, de l'objectif et de la zone cardio avant la seance, suivi pendant.

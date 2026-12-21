@@ -15,10 +15,15 @@ struct WalkLiveActivity: Widget {
                         .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Chrono(start: ctx.attributes.start)
-                        .font(.title2.weight(.semibold))
-                        .multilineTextAlignment(.trailing)
-                        .padding(.trailing, 4)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Chrono(start: ctx.attributes.start)
+                            .font(.title2.weight(.semibold))
+                            .multilineTextAlignment(.trailing)
+                        if let bpm = ctx.state.bpm {
+                            HeartRateBadge(bpm: bpm)
+                        }
+                    }
+                    .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: 10) {
@@ -33,9 +38,17 @@ struct WalkLiveActivity: Widget {
                 }
                 .foregroundStyle(.green)
             } compactTrailing: {
-                Chrono(start: ctx.attributes.start)
-                    .frame(maxWidth: 56)
-                    .multilineTextAlignment(.trailing)
+                if let bpm = ctx.state.bpm {
+                    HStack(spacing: 2) {
+                        Image(systemName: "heart.fill")
+                        Text("\(bpm)").monospacedDigit()
+                    }
+                    .foregroundStyle(.red)
+                } else {
+                    Chrono(start: ctx.attributes.start)
+                        .frame(maxWidth: 56)
+                        .multilineTextAlignment(.trailing)
+                }
             } minimal: {
                 Text(Units.speedValue(ctx.state.mph, kmh: ctx.state.kmh))
                     .monospacedDigit()
@@ -53,13 +66,30 @@ private struct LockScreenView: View {
             HStack(alignment: .firstTextBaseline) {
                 SpeedText(mph: ctx.state.mph, kmh: ctx.state.kmh, size: 40)
                 Spacer()
-                Chrono(start: ctx.attributes.start)
-                    .font(.title.weight(.semibold))
-                    .multilineTextAlignment(.trailing)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Chrono(start: ctx.attributes.start)
+                        .font(.title.weight(.semibold))
+                        .multilineTextAlignment(.trailing)
+                    if let bpm = ctx.state.bpm {
+                        HeartRateBadge(bpm: bpm)
+                    }
+                }
             }
             StatsRow(state: ctx.state, isStale: ctx.isStale)
             Controls(state: ctx.state)
         }
+    }
+}
+
+private struct HeartRateBadge: View {
+    let bpm: Int
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "heart.fill")
+            Text("\(bpm) bpm").monospacedDigit()
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.red)
     }
 }
 
@@ -93,10 +123,6 @@ private struct StatsRow: View {
             Label(String(format: "%.2f km", state.meters / 1000), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
             Spacer()
             Label("\(state.steps)", systemImage: "shoeprints.fill")
-            if let bpm = state.bpm {
-                Spacer()
-                Label("\(bpm)", systemImage: "heart.fill").foregroundStyle(.red)
-            }
             Spacer()
             status
         }
