@@ -18,6 +18,8 @@ targets:
       # une seule source de verite pour le CRC et les trames
       - path: ../Shared
         name: Shared
+      # type de la Live Activity et intents, partages avec l'extension widget
+      - path: Activity
     # XcodeGen *genere* ces deux fichiers : les clefs vivent donc ici, pas dans
     # les .plist (qui seraient ecrases a chaque `xcodegen generate`).
     info:
@@ -30,6 +32,8 @@ targets:
         # l'app et entretiennent la boucle.
         UIBackgroundModes:
           - bluetooth-central
+        # Live Activity de la seance (ecran verrouille, Dynamic Island).
+        NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSBluetoothAlwaysUsageDescription:
@@ -64,3 +68,36 @@ targets:
     dependencies:
       - sdk: HealthKit.framework
       - sdk: CoreBluetooth.framework
+      - sdk: ActivityKit.framework
+      - target: SperaxWalkWidget     # embarquee dans l'app
+
+  # Extension qui dessine la Live Activity. Elle ne fait que l'affichage : ses
+  # boutons declenchent des LiveActivityIntent executes dans l'app. Pas d'App
+  # Group necessaire, l'etat passe par ActivityKit. Avec un compte gratuit, elle
+  # consomme un App ID de plus (limite de 10 par 7 jours).
+  SperaxWalkWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SperaxWalkWidget
+      - path: Activity
+    info:
+      path: SperaxWalkWidget/Info.plist
+      properties:
+        CFBundleDisplayName: SperaxWalk
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.valentin.SperaxWalk.Widget
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: Y383429Y3H
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework

@@ -46,8 +46,26 @@ final class WorkoutRecorder: ObservableObject {
     /// lui-meme les pas, mais s'il n'en rapporte aucun (liaison coupee, modele
     /// sans capteur) ils sont deduits de la distance.
     /// Defaut derive de la taille (0,415 x taille pour la marche).
-    @Published var stepLength: Double = 0.415 * 1.70
-    @Published var bodyMass: Double = 70
+    ///
+    /// Persistee : la valeur mesuree adoptee dans les reglages doit survivre au
+    /// relancement, l'import de l'historique en depend.
+    @Published var stepLength: Double =
+        UserDefaults.standard.object(forKey: Keys.stepLength) as? Double ?? 0.415 * 1.70 {
+        didSet { UserDefaults.standard.set(stepLength, forKey: Keys.stepLength) }
+    }
+    @Published var bodyMass: Double =
+        UserDefaults.standard.object(forKey: Keys.bodyMass) as? Double ?? 70 {
+        didSet { UserDefaults.standard.set(bodyMass, forKey: Keys.bodyMass) }
+    }
+
+    private enum Keys {
+        static let stepLength = "reglages.longueurPas"
+        static let bodyMass = "reglages.masse"
+    }
+
+    /// Vrai si une longueur de pas a deja ete retenue : elle prime alors sur
+    /// l'estimation depuis la taille.
+    var hasSavedStepLength: Bool { UserDefaults.standard.object(forKey: Keys.stepLength) != nil }
 
     /// Pas comptes par le capteur du tapis depuis le debut de la seance.
     @Published private(set) var deviceSteps: Int = 0
@@ -94,7 +112,10 @@ final class WorkoutRecorder: ObservableObject {
 
     // MARK: Cycle de vie
 
-    func start() {
+    /// `currentSpeed` : vitesse reelle du tapis au demarrage. S'il tourne deja,
+    /// le premier palier s'ouvre tout de suite au lieu d'attendre un changement
+    /// de vitesse.
+    func start(currentSpeed: Double = 0) {
         guard !isRunning else { return }
         segments = []
         deviceSteps = 0
@@ -102,19 +123,26 @@ final class WorkoutRecorder: ObservableObject {
         startDate = Date()
         now = Date()
         isRunning = true
+        if currentSpeed > 0 { segments.append(Segment(start: now, end: now, mph: currentSpeed)) }
         startTicker()
+        persist()
+    }
+
+    /// Avance l'horloge de la seance. Appele par le `Timer` au premier plan, et
+    /// par chaque trame de telemetrie : en arriere-plan le `Timer` ne se
+    /// declenche plus, et sans cela la distance resterait figee (Live Activity
+    /// comprise) jusqu'au prochain changement de vitesse.
+    func tick() {
+        guard isRunning, Date().timeIntervalSince(now) >= 1 else { return }
+        now = Date()
+        closeCurrentSegment(at: now)
         persist()
     }
 
     private func startTicker() {
         ticker?.invalidate()
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.isRunning else { return }
-                self.now = Date()
-                self.closeCurrentSegment(at: self.now)
-                self.persist()
-            }
+            MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(t, forMode: .common)
         ticker = t

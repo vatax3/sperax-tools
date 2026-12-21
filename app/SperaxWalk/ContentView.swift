@@ -1,9 +1,11 @@
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var treadmill = TreadmillController()
-    @StateObject private var recorder = WorkoutRecorder()
-    @StateObject private var health = HealthStore()
+    // Crees au lancement par AppModel, pas par la vue : iOS peut relancer
+    // l'app en arriere-plan sans jamais l'afficher.
+    @ObservedObject private var treadmill = AppModel.shared.treadmill
+    @ObservedObject private var recorder = AppModel.shared.recorder
+    @ObservedObject private var health = AppModel.shared.health
 
     @State private var showingSettings = false
     @State private var saving = false
@@ -34,12 +36,11 @@ struct ContentView: View {
             }
         }
         .task {
-            treadmill.onSpeedChange = { [weak recorder] mph in recorder?.speedChanged(to: mph) }
-            treadmill.onTelemetry = { [weak recorder] t in recorder?.stepsReported(t.steps) }
-            recorder.restoreIfNeeded()   // seance interrompue par une terminaison
             await health.requestAuthorization()
             let (h, m) = await health.loadBodyMetrics()
-            if let h { recorder.stepLength = 0.415 * h }
+            // La longueur de pas retenue (souvent mesuree) prime sur l'estimation
+            // depuis la taille ; la masse de Sante, plus recente, prime toujours.
+            if let h, !recorder.hasSavedStepLength { recorder.stepLength = 0.415 * h }
             if let m { recorder.bodyMass = m }
         }
         .onChange(of: recorder.isRunning) { _, running in
@@ -101,8 +102,7 @@ struct ContentView: View {
 
     private func stepButton(_ icon: String, by delta: Double) -> some View {
         Button {
-            let base = treadmill.speed == 0 ? Proto.minSpeed - delta : treadmill.speed
-            treadmill.setSpeed(base + delta)
+            treadmill.nudge(delta)
         } label: {
             Image(systemName: icon).font(.title2).frame(width: 44, height: 44)
         }
@@ -136,8 +136,7 @@ struct ContentView: View {
     private var sessionButton: some View {
         Button {
             if recorder.isRunning {
-                treadmill.stop()
-                if let s = recorder.finish() {
+                if let s = AppModel.shared.finishSession() {
                     saving = true
                     Task {
                         await health.save(start: s.start, end: s.end, segments: s.segments,
@@ -148,7 +147,7 @@ struct ContentView: View {
                     }
                 }
             } else {
-                recorder.start()
+                AppModel.shared.startSession()
             }
         } label: {
             Label(recorder.isRunning ? "Terminer et enregistrer" : "Démarrer la séance",
@@ -217,7 +216,8 @@ struct SettingsView: View {
                          + "les pas ne peuvent qu'être déduits de la distance. « Mesurée sur "
                          + "la séance » est le rapport distance ÷ pas réellement comptés : "
                          + "c'est la valeur la plus juste pour vous. Les calories suivent "
-                         + "l'équation ACSM de marche sans inclinaison.")
+                         + "l'équation ACSM de marche sans inclinaison. La masse est reprise de "
+                         + "Santé à chaque lancement quand elle y figure.")
                 }
 
                 Section {

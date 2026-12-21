@@ -25,9 +25,16 @@ final class TreadmillController: NSObject, ObservableObject {
         }
     }
 
-    @Published private(set) var state: State = .scanning
-    /// Vitesse demandee au tapis, en mph. 0 = arrete.
+    @Published private(set) var state: State = .scanning {
+        didSet { if state != oldValue { onStateChange?() } }
+    }
+    /// Consigne de vitesse, en mph. 0 = arrete. Suit le tapis quand il est
+    /// regle autrement (telecommande, boutons du tapis), voir `syncTarget`.
     @Published private(set) var speed: Double = 0
+    /// Vitesse **reelle** du tapis, lue dans la telemetrie : 0 des qu'il n'est
+    /// pas en marche (pause, decompte, verrou de securite retire...). C'est elle,
+    /// et non la consigne, qui decoupe les paliers de la seance.
+    @Published private(set) var beltSpeed: Double = 0
     /// Derniere trame recue, pour le panneau de diagnostic.
     @Published private(set) var lastFrame: String = ""
     /// Derniere telemetrie decodee (cmd 0x0019), rafraichie a chaque heartbeat.
@@ -45,9 +52,17 @@ final class TreadmillController: NSObject, ObservableObject {
     private var reassembler = Reassembler()
     private var heartbeat: Timer?
     private var lastHeartbeat = Date.distantPast
+    /// Derniere commande envoyee : la consigne ne se resynchronise sur le tapis
+    /// qu'une fois sa rampe ou son decompte passes.
+    private var lastCommand = Date.distantPast
+    /// Derniere vitesse de marche, pour reprendre apres une pause.
+    private var lastMovingSpeed = Proto.minSpeed
 
-    /// Appele a chaque changement de vitesse effectif, pour l'enregistreur de seance.
+    /// Appele a chaque changement de la vitesse **reelle** du tapis, pour
+    /// l'enregistreur de seance.
     var onSpeedChange: ((Double) -> Void)?
+    /// Appele a chaque changement d'etat de la liaison.
+    var onStateChange: (() -> Void)?
     /// Appele a chaque trame de telemetrie valide (~4 fois par seconde).
     var onTelemetry: ((Proto.Telemetry) -> Void)?
 
@@ -67,8 +82,20 @@ final class TreadmillController: NSObject, ObservableObject {
         guard isReady else { return }
         send(Proto.speed(clamped))
         speed = clamped
-        onSpeedChange?(clamped)
+        lastMovingSpeed = clamped
+        lastCommand = Date()
     }
+
+    /// +/- 0,1 mph ; depuis l'arret, repart a la vitesse minimale.
+    func nudge(_ delta: Double) {
+        let base = speed == 0 ? Proto.minSpeed - delta : speed
+        setSpeed(base + delta)
+    }
+
+    /// Reprend a la derniere vitesse de marche.
+    func resume() { setSpeed(lastMovingSpeed) }
+
+    func togglePause() { speed > 0 ? pause() : resume() }
 
     /// Arret complet : le tapis remet ses propres compteurs a zero.
     /// `WorkoutRecorder` cumule les pas par-dessus ces remises a zero.
@@ -76,7 +103,7 @@ final class TreadmillController: NSObject, ObservableObject {
         guard isReady else { return }
         send(Proto.stop)
         speed = 0
-        onSpeedChange?(0)
+        lastCommand = Date()
     }
 
     /// Pause : le tapis conserve ses compteurs.
@@ -84,7 +111,7 @@ final class TreadmillController: NSObject, ObservableObject {
         guard isReady else { return }
         send(Proto.pause)
         speed = 0
-        onSpeedChange?(0)
+        lastCommand = Date()
     }
 
     func reconnect() {
@@ -125,8 +152,36 @@ final class TreadmillController: NSObject, ObservableObject {
         writeChar = nil
         reassembler = Reassembler()
         telemetry = nil
-        if speed != 0 { speed = 0; onSpeedChange?(0) }
+        speed = 0
+        if beltSpeed != 0 { beltSpeed = 0; onSpeedChange?(0) }
         state = .disconnected(reason)
+    }
+
+    /// Une seance ne doit compter que ce que le tapis fait reellement : s'il est
+    /// arrete par sa telecommande, ses boutons ou le verrou de securite, la
+    /// consigne envoyee par l'app ne vaut plus rien.
+    private func handle(_ t: Proto.Telemetry) {
+        let moving = t.state == .running || t.state == .reverse
+                  || (t.state == nil && t.mph > 0)      // etat inconnu : on se fie a la vitesse
+        let belt = moving ? t.mph : 0
+        if belt != beltSpeed {
+            beltSpeed = belt
+            onSpeedChange?(belt)
+        }
+        syncTarget(t, belt: belt)
+    }
+
+    /// Reporte sur la consigne un reglage fait hors de l'app, mais seulement en
+    /// etat stable : pendant un decompte ou une rampe, le tapis n'a pas encore
+    /// rejoint la commande qu'on vient d'envoyer.
+    private func syncTarget(_ t: Proto.Telemetry, belt: Double) {
+        let settled: Set<Proto.State> = [.running, .stopped, .paused, .pausedClearing,
+                                         .sleep, .unlocked, .error]
+        guard let st = t.state, settled.contains(st),
+              Date().timeIntervalSince(lastCommand) > 5,
+              belt != speed else { return }
+        speed = belt
+        if belt > 0 { lastMovingSpeed = belt }
     }
 }
 
@@ -233,6 +288,7 @@ extension TreadmillController: CBPeripheralDelegate {
                 guard let m = Proto.parse(f), m.crcValid else { continue }
                 if let t = Proto.telemetry(m) {
                     telemetry = t
+                    handle(t)
                     onTelemetry?(t)
                     sendHeartbeat()   // entretient la boucle, y compris en arriere-plan
                 }

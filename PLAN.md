@@ -1,6 +1,6 @@
 # Plan — SperaxWalk
 
-## 1. Corrections (priorite)
+## 1. Corrections (priorite) — fait
 
 1. **Persister les reglages** — `stepLength`, `bodyMass`, `writeSteps`, `writeDistance`
    en `UserDefaults`. Ne recalculer la longueur de pas depuis la taille que si aucune
@@ -11,7 +11,7 @@
    (`running` vs pause/arret/verrou), pas sur la vitesse commandee. Couvre telecommande,
    bouton physique, verrou de securite retire.
 
-## 2. Live Activity + App Intents
+## 2. Live Activity + App Intents — fait, a tester sur l'iPhone
 
 - Cible Widget Extension dans `app/project.yml` (ActivityKit + WidgetKit),
   `NSSupportsLiveActivities: true` dans l'Info.plist de l'app.

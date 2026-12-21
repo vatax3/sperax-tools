@@ -147,6 +147,27 @@ repli, si le tapis ne rapporte aucun pas.
 Le heartbeat sert aussi de securite : s'il s'arrete (app tuee, telephone hors de portee),
 le watchdog du tapis coupe.
 
+Distance et calories suivent la vitesse **reelle** du tapis, lue dans la telemetrie, et
+non la consigne : une pause par la telecommande, les boutons du tapis ou le verrou de
+securite est donc bien comptee comme un arret. La consigne affichee se recale d'elle-meme
+sur le tapis quand il est regle hors de l'app.
+
+### Live Activity, Siri et bouton Action
+
+Pendant une seance, une Live Activity affiche vitesse, chrono, distance et pas sur l'ecran
+verrouille et dans la Dynamic Island, avec des boutons −0,1 / pause / +0,1. Elle est
+mise a jour par l'app elle-meme, sans serveur push : l'app reste vivante en
+arriere-plan grace au Bluetooth. Le chrono defile seul ; le reste est pousse a chaque
+changement de vitesse, sinon toutes les 10 s. Si l'app est tuee, la Live Activity
+s'affiche « App inactive » au bout d'une minute.
+
+Les boutons sont des `LiveActivityIntent`, executes dans l'app. Les memes actions sont
+proposees a Siri (« Accélère avec SperaxWalk », « Pause avec SperaxWalk »), a l'app
+Raccourcis et au bouton Action ; Raccourcis propose en plus « Régler la vitesse du tapis ».
+
+Elle vit dans une extension widget (`app/SperaxWalkWidget`). Avec un compte gratuit, cette
+extension consomme un App ID de plus — la limite est de 10 par 7 jours.
+
 ### Priorite des sources dans Sante — indispensable
 
 Sante **n'additionne pas les sources**. Sur un intervalle donne il n'en retient qu'une, la

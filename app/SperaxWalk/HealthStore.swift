@@ -22,8 +22,12 @@ final class HealthStore: ObservableObject {
     /// L'iPhone compte deja les pas via son podometre quand on le porte. Ecrire
     /// en plus les pas du tapis peut donc les compter en double si le telephone
     /// est en poche. Desactivable pour cette raison.
-    @Published var writeSteps = true
-    @Published var writeDistance = true
+    @Published var writeSteps = UserDefaults.standard.object(forKey: "reglages.ecrirePas") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(writeSteps, forKey: "reglages.ecrirePas") }
+    }
+    @Published var writeDistance = UserDefaults.standard.object(forKey: "reglages.ecrireDistance") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(writeDistance, forKey: "reglages.ecrireDistance") }
+    }
 
     /// Non prive : l'import de l'historique vit dans HistoryImport.swift.
     let store = HKHealthStore()

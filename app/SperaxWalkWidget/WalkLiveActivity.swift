@@ -1,0 +1,136 @@
+import ActivityKit
+import AppIntents
+import SwiftUI
+import WidgetKit
+
+struct WalkLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: WalkAttributes.self) { ctx in
+            LockScreenView(ctx: ctx)
+                .padding(16)
+        } dynamicIsland: { ctx in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    SpeedText(mph: ctx.state.mph, size: 34)
+                        .padding(.leading, 4)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Chrono(start: ctx.attributes.start)
+                        .font(.title2.weight(.semibold))
+                        .multilineTextAlignment(.trailing)
+                        .padding(.trailing, 4)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(spacing: 10) {
+                        StatsRow(state: ctx.state, isStale: ctx.isStale)
+                        Controls(state: ctx.state)
+                    }
+                }
+            } compactLeading: {
+                HStack(spacing: 3) {
+                    Image(systemName: "figure.walk")
+                    Text(String(format: "%.1f", ctx.state.mph)).monospacedDigit()
+                }
+                .foregroundStyle(.green)
+            } compactTrailing: {
+                Chrono(start: ctx.attributes.start)
+                    .frame(maxWidth: 56)
+                    .multilineTextAlignment(.trailing)
+            } minimal: {
+                Text(String(format: "%.1f", ctx.state.mph))
+                    .monospacedDigit()
+                    .foregroundStyle(.green)
+            }
+        }
+    }
+}
+
+private struct LockScreenView: View {
+    let ctx: ActivityViewContext<WalkAttributes>
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                SpeedText(mph: ctx.state.mph, size: 40)
+                Spacer()
+                Chrono(start: ctx.attributes.start)
+                    .font(.title.weight(.semibold))
+                    .multilineTextAlignment(.trailing)
+            }
+            StatsRow(state: ctx.state, isStale: ctx.isStale)
+            Controls(state: ctx.state)
+        }
+    }
+}
+
+private struct SpeedText: View {
+    let mph: Double
+    let size: CGFloat
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(String(format: "%.1f", mph))
+                .font(.system(size: size, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            Text("mph").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Defile seul, sans mise a jour de la Live Activity.
+private struct Chrono: View {
+    let start: Date
+    var body: some View { Text(start, style: .timer).monospacedDigit() }
+}
+
+private struct StatsRow: View {
+    let state: WalkAttributes.ContentState
+    let isStale: Bool
+
+    var body: some View {
+        HStack {
+            Label(String(format: "%.2f km", state.meters / 1000), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+            Spacer()
+            Label("\(state.steps)", systemImage: "shoeprints.fill")
+            Spacer()
+            status
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+    }
+
+    @ViewBuilder private var status: some View {
+        if !state.connected {
+            Text("Déconnecté").foregroundStyle(.orange)
+        } else if isStale {
+            Text("App inactive").foregroundStyle(.orange)
+        } else if state.paused {
+            Text("En pause").foregroundStyle(.secondary)
+        } else {
+            Text("En marche").foregroundStyle(.green)
+        }
+    }
+}
+
+/// Les boutons declenchent des `LiveActivityIntent`, executes dans l'app.
+private struct Controls: View {
+    let state: WalkAttributes.ContentState
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(intent: SlowDownIntent()) {
+                Image(systemName: "minus").frame(maxWidth: .infinity, minHeight: 28)
+            }
+            Button(intent: TogglePauseIntent()) {
+                Image(systemName: state.paused ? "play.fill" : "pause.fill")
+                    .frame(maxWidth: .infinity, minHeight: 28)
+            }
+            Button(intent: SpeedUpIntent()) {
+                Image(systemName: "plus").frame(maxWidth: .infinity, minHeight: 28)
+            }
+        }
+        .buttonStyle(.bordered)
+        .tint(.green)
+        .disabled(!state.connected)
+    }
+}
