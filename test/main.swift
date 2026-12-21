@@ -174,5 +174,19 @@ for v in stride(from: 0.2, through: 3.8, by: 0.1) {
     check(Proto.parse(f)?.crcValid == true, "CRC non reproductible a \(v) mph")
 }
 
+// 8. Nouvelles commandes protocole (0x0013, 0x0016, 0x001A, 0x001D).
+print("8. commandes protocole etendues")
+for (label, data, expectedCmd) in [
+    ("setUnit metric", Proto.setUnit(imperial: false), Proto.unitCmd),
+    ("setUnit imperial", Proto.setUnit(imperial: true), Proto.unitCmd),
+    ("setVibration 1", Proto.setVibration(1), Proto.vibrationCmd),
+    ("readCounters", Proto.readCounters, Proto.countersCmd),
+    ("readSerial", Proto.readSerial, Proto.serialCmd),
+] {
+    let f = [UInt8](data)
+    let m = Proto.parse(f)
+    check(m?.crcValid == true && m?.lenValid == true && m?.cmd == expectedCmd, label)
+}
+
 print(failures == 0 ? "\nTOUT PASSE" : "\n\(failures) ECHEC(S)")
 exit(failures == 0 ? 0 : 1)

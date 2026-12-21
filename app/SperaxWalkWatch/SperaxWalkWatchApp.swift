@@ -38,6 +38,18 @@ struct WatchView: View {
                 if let v = workout.speedText {
                     Text(v).font(.title3).monospacedDigit().foregroundStyle(.green)
                 }
+                HStack(spacing: 8) {
+                    Button { workout.nudge(-0.1) } label: {
+                        Image(systemName: "minus")
+                    }
+                    Button { workout.togglePause() } label: {
+                        Image(systemName: workout.isPaused ? "play.fill" : "pause.fill")
+                    }
+                    Button { workout.nudge(+0.1) } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+                .buttonStyle(.bordered)
                 Button("Terminer", role: .destructive) { workout.stop() }
             } else {
                 Image(systemName: "figure.walk").font(.largeTitle).foregroundStyle(.green)

@@ -16,6 +16,8 @@ final class WatchLink: NSObject, ObservableObject {
     @Published private(set) var isConnected = false
 
     var onHeartRate: ((Double) -> Void)?
+    var onNudge: ((Double) -> Void)?
+    var onTogglePause: (() -> Void)?
 
     private let store: HKHealthStore
     private var session: HKWorkoutSession?
@@ -48,7 +50,7 @@ final class WatchLink: NSObject, ObservableObject {
     func sendSpeed(_ mph: Double) {
         guard isConnected, mph != lastSentSpeed else { return }
         lastSentSpeed = mph
-        send(WatchMessage(mph: mph, kmh: Units.useKmh))
+        send(WatchMessage(mph: mph, kmh: Units.useKmh, paused: mph == 0))
     }
 
     private func attach(_ s: HKWorkoutSession) {
@@ -94,6 +96,12 @@ extension WatchLink: HKWorkoutSessionDelegate {
                 if let bpm = m.bpm {
                     self.heartRate = bpm
                     self.onHeartRate?(bpm)
+                }
+                if let delta = m.nudgeDelta {
+                    self.onNudge?(delta)
+                }
+                if m.togglePause == true {
+                    self.onTogglePause?()
                 }
             }
         }

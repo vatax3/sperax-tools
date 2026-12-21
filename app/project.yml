@@ -35,12 +35,13 @@ targets:
         # l'app et entretiennent la boucle.
         UIBackgroundModes:
           - bluetooth-central
+          - bluetooth-peripheral
         # Live Activity de la seance (ecran verrouille, Dynamic Island).
         NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSBluetoothAlwaysUsageDescription:
-          Pour se connecter au tapis de marche et en piloter la vitesse.
+          Pour piloter le tapis de marche, lire un capteur cardio BLE (ex. Fitbit Air) et diffuser en FTMS.
         NSHealthUpdateUsageDescription:
           Pour enregistrer la séance, la distance parcourue et les pas effectués
           dans Santé, afin que vos totaux quotidiens soient complets.

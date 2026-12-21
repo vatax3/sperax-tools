@@ -113,6 +113,25 @@ public enum Proto {
 
     public static let ackCmd: UInt16 = 0x00D0
     public static let telemetryCmd: UInt16 = 0x0019
+    public static let unitCmd: UInt16 = 0x0013
+    public static let vibrationCmd: UInt16 = 0x0016
+    public static let countersCmd: UInt16 = 0x001A
+    public static let serialCmd: UInt16 = 0x001D
+
+    /// Regle l'unite d'affichage physique du tapis : 0 = metrique (km/h), 1 = imperial (mph).
+    public static func setUnit(imperial: Bool) -> Data {
+        frame(cmd: unitCmd, payload: [imperial ? 0x01 : 0x00])
+    }
+
+    /// Commande vibration (0 = arret, 1..4 = intensite selon modele).
+    public static func setVibration(_ level: UInt8) -> Data {
+        frame(cmd: vibrationCmd, payload: [level])
+    }
+
+    /// Requete des compteurs totaux (odometre) du tapis.
+    public static let readCounters = frame(cmd: countersCmd)
+    /// Requete du numero de serie du tapis.
+    public static let readSerial = frame(cmd: serialCmd)
 }
 
 // MARK: - Telemetrie

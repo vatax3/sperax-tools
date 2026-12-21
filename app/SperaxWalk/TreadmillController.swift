@@ -39,6 +39,10 @@ final class TreadmillController: NSObject, ObservableObject {
     @Published private(set) var lastFrame: String = ""
     /// Derniere telemetrie decodee (cmd 0x0019), rafraichie a chaque heartbeat.
     @Published private(set) var telemetry: Proto.Telemetry?
+    /// Reponse brute a 0x001A (compteurs totaux / odometre), pour Diagnostic.
+    @Published private(set) var countersResponse: String?
+    /// Reponse a 0x001D (numero de serie), pour Diagnostic.
+    @Published private(set) var serialNumber: String?
 
     var isReady: Bool { state == .ready }
 
@@ -65,6 +69,8 @@ final class TreadmillController: NSObject, ObservableObject {
     var onStateChange: (() -> Void)?
     /// Appele a chaque trame de telemetrie valide (~4 fois par seconde).
     var onTelemetry: ((Proto.Telemetry) -> Void)?
+    /// Appele quand une commande de vitesse > 0 est envoyee depuis l'app.
+    var onCommandSpeed: ((Double) -> Void)?
 
     override init() {
         super.init()
@@ -84,6 +90,7 @@ final class TreadmillController: NSObject, ObservableObject {
         speed = clamped
         lastMovingSpeed = clamped
         lastCommand = Date()
+        onCommandSpeed?(clamped)
     }
 
     /// +/- 0,1 mph ; depuis l'arret, repart a la vitesse minimale.
@@ -112,6 +119,25 @@ final class TreadmillController: NSObject, ObservableObject {
         send(Proto.pause)
         speed = 0
         lastCommand = Date()
+    }
+
+    /// Regle l'unite d'affichage physique du tapis (0x0013).
+    func setDisplayUnit(imperial: Bool) {
+        guard isReady else { return }
+        send(Proto.setUnit(imperial: imperial))
+    }
+
+    /// Commande vibration (0x0016, 0 = arret).
+    func setVibration(_ level: UInt8) {
+        guard isReady else { return }
+        send(Proto.setVibration(level))
+    }
+
+    /// Interroge les compteurs totaux (0x001A) et le numero de serie (0x001D).
+    func queryDeviceInfo() {
+        guard isReady else { return }
+        send(Proto.readCounters)
+        send(Proto.readSerial)
     }
 
     func reconnect() {
@@ -291,6 +317,12 @@ extension TreadmillController: CBPeripheralDelegate {
                     handle(t)
                     onTelemetry?(t)
                     sendHeartbeat()   // entretient la boucle, y compris en arriere-plan
+                } else if m.cmd == Proto.countersCmd {
+                    countersResponse = hex(m.payload)
+                } else if m.cmd == Proto.serialCmd {
+                    let ascii = String(bytes: m.payload, encoding: .utf8)?
+                        .trimmingCharacters(in: .controlCharacters.union(.whitespaces))
+                    serialNumber = (ascii?.isEmpty == false) ? ascii : hex(m.payload)
                 }
             }
         }

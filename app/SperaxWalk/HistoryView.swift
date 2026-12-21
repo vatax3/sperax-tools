@@ -3,30 +3,62 @@ import SwiftUI
 
 struct HistoryView: View {
     @ObservedObject var history: SessionHistory
+    @ObservedObject var prefs: PreferencesStore
     @AppStorage(Units.kmhKey) private var kmh = false
 
     var body: some View {
         List {
-            if history.sessions.isEmpty {
-                Text("Aucune séance enregistrée pour l'instant.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(history.sessions) { s in
-                NavigationLink {
-                    SessionDetailView(session: s, kmh: kmh)
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(s.start.formatted(date: .abbreviated, time: .shortened))
-                            .font(.headline)
-                        Text("\(Units.duration(s.duration)) · "
-                             + String(format: "%.2f km", s.meters / 1000)
-                             + " · \(s.steps) pas")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                            .monospacedDigit()
+            if !history.sessions.isEmpty {
+                Section("Résumé") {
+                    let w = history.weekStats
+                    let m = history.monthStats
+                    LabeledContent("Série en cours",
+                                   value: "\(history.currentStreakDays) jour\(history.currentStreakDays > 1 ? "s" : "")")
+                    LabeledContent("7 derniers jours") {
+                        Text(String(format: "%.1f km · %d pas · %@",
+                                    w.totalMeters / 1000, w.totalSteps, Units.duration(w.totalDuration)))
+                            .font(.subheadline).monospacedDigit()
+                    }
+                    LabeledContent("30 derniers jours") {
+                        Text(String(format: "%.1f km · %d pas · %@",
+                                    m.totalMeters / 1000, m.totalSteps, Units.duration(m.totalDuration)))
+                            .font(.subheadline).monospacedDigit()
                     }
                 }
             }
-            .onDelete { history.delete(at: $0) }
+
+            if prefs.needsLubrication {
+                Section {
+                    Label(String(format: "Lubrification conseillée (%.0f / %.0f km depuis le dernier entretien)",
+                                 prefs.kmSinceLubrication, prefs.lubricationThresholdKm),
+                          systemImage: "drop.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.subheadline)
+                }
+            }
+
+            Section("Séances") {
+                if history.sessions.isEmpty {
+                    Text("Aucune séance enregistrée pour l'instant.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(history.sessions) { s in
+                    NavigationLink {
+                        SessionDetailView(session: s, kmh: kmh)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(s.start.formatted(date: .abbreviated, time: .shortened))
+                                .font(.headline)
+                            Text("\(Units.duration(s.duration)) · "
+                                 + String(format: "%.2f km", s.meters / 1000)
+                                 + " · \(s.steps) pas")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+                .onDelete { history.delete(at: $0) }
+            }
         }
         .navigationTitle("Historique")
     }
@@ -42,6 +74,18 @@ private struct SessionDetailView: View {
             let v = kmh ? seg.mph * Units.kmPerMile : seg.mph
             return [(seg.start, v), (seg.end, v)]
         }
+    }
+
+    private func writeTempFile(name: String, content: String) -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? content.data(using: .utf8)?.write(to: url, options: .atomic)
+        return url
+    }
+
+    private var fileStem: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd_HHmm"
+        return "SperaxWalk_\(f.string(from: session.start))"
     }
 
     var body: some View {
@@ -77,6 +121,17 @@ private struct SessionDetailView: View {
                 }
                 if let p = session.programName {
                     LabeledContent("Programme", value: p)
+                }
+            }
+
+            Section("Export") {
+                ShareLink(item: writeTempFile(name: "\(fileStem).csv",
+                                              content: session.exportCSV())) {
+                    Label("Exporter en CSV", systemImage: "tablecells")
+                }
+                ShareLink(item: writeTempFile(name: "\(fileStem).tcx",
+                                              content: session.exportTCX())) {
+                    Label("Exporter en TCX (Strava / Garmin)", systemImage: "square.and.arrow.up")
                 }
             }
         }

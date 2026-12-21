@@ -13,6 +13,7 @@ final class WorkoutManager: NSObject, ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var heartRate: Double?
     @Published private(set) var speedText: String?
+    @Published private(set) var isPaused = false
     @Published private(set) var lastError: String?
 
     private let store = HKHealthStore()
@@ -59,6 +60,14 @@ final class WorkoutManager: NSObject, ObservableObject {
         session?.end()
     }
 
+    func nudge(_ delta: Double) {
+        send(WatchMessage(nudgeDelta: delta))
+    }
+
+    func togglePause() {
+        send(WatchMessage(togglePause: true))
+    }
+
     private func finished(at date: Date) {
         guard let b = builder else { return }
         builder = nil
@@ -79,6 +88,7 @@ final class WorkoutManager: NSObject, ObservableObject {
 
     fileprivate func received(_ m: WatchMessage) {
         if m.stop == true { stop() }
+        if let paused = m.paused { isPaused = paused }
         if let mph = m.mph {
             let kmh = m.kmh ?? false
             speedText = String(format: kmh ? "%.1f km/h" : "%.1f mph", kmh ? mph * 1.609344 : mph)

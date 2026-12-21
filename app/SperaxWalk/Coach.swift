@@ -3,15 +3,23 @@ import UIKit
 import UserNotifications
 
 /// Programme : une suite de paliers de vitesse enchaines automatiquement.
-struct WalkProgram: Identifiable, Hashable {
-    struct Stage: Hashable {
-        let minutes: Double
-        let mph: Double
+struct WalkProgram: Identifiable, Hashable, Codable {
+    struct Stage: Identifiable, Hashable, Codable {
+        var id: UUID = UUID()
+        var minutes: Double
+        var mph: Double
+
+        init(id: UUID = UUID(), minutes: Double, mph: Double) {
+            self.id = id
+            self.minutes = minutes
+            self.mph = mph
+        }
     }
 
-    let id: String
-    let name: String
-    let stages: [Stage]
+    var id: String
+    var name: String
+    var stages: [Stage]
+    var isCustom: Bool = false
 
     var duration: TimeInterval { stages.reduce(0) { $0 + $1.minutes * 60 } }
 
@@ -50,7 +58,17 @@ enum WalkGoal: Hashable {
     }
 }
 
-/// Deroule le programme et surveille l'objectif.
+/// Action declenchee quand l'objectif de seance est atteint.
+enum GoalAction: String, CaseIterable, Identifiable {
+    case notifyOnly = "Notifier seulement"
+    case cooldown = "Ralentir (retour au calme)"
+    case pause = "Mettre en pause"
+
+    var id: String { rawValue }
+}
+
+/// Deroule le programme, surveille l'objectif et asservit eventuellement la
+/// vitesse sur une zone de frequence cardiaque cible.
 ///
 /// Il avance sur chaque trame de telemetrie (via `AppModel`), pas sur un
 /// `Timer` : il doit continuer ecran eteint. L'horloge du programme ne tourne
@@ -59,6 +77,23 @@ enum WalkGoal: Hashable {
 final class Coach: ObservableObject {
     @Published var program: WalkProgram?
     @Published var goal: WalkGoal = .none
+    @Published var goalAction: GoalAction {
+        didSet { UserDefaults.standard.set(goalAction.rawValue, forKey: Keys.goalAction) }
+    }
+
+    /// Programmes personnalises crees par l'utilisateur.
+    @Published private(set) var customPrograms: [WalkProgram] = []
+
+    /// Mode Zone cardio cible : ajuste la vitesse par pas de +/- 0,1 mph pour
+    /// maintenir le pouls entre `hrZoneMin` et `hrZoneMax`.
+    @Published var hrZoneEnabled: Bool = false
+    @Published var hrZoneMin: Int {
+        didSet { UserDefaults.standard.set(hrZoneMin, forKey: Keys.hrMin) }
+    }
+    @Published var hrZoneMax: Int {
+        didSet { UserDefaults.standard.set(hrZoneMax, forKey: Keys.hrMax) }
+    }
+    @Published private(set) var hrZoneStatus: String?
 
     @Published private(set) var programElapsed: TimeInterval = 0
     @Published private(set) var stageIndex: Int?
@@ -67,6 +102,49 @@ final class Coach: ObservableObject {
     @Published private(set) var goalReached = false
 
     private var lastTick: Date?
+    private var lastHRAdjust = Date.distantPast
+
+    private enum Keys {
+        static let customPrograms = "coach.programmesPerso"
+        static let goalAction = "coach.actionObjectif"
+        static let hrMin = "coach.zoneCardioMin"
+        static let hrMax = "coach.zoneCardioMax"
+    }
+
+    init() {
+        let rawAction = UserDefaults.standard.string(forKey: Keys.goalAction)
+        goalAction = rawAction.flatMap(GoalAction.init(rawValue:)) ?? .notifyOnly
+        hrZoneMin = UserDefaults.standard.object(forKey: Keys.hrMin) as? Int ?? 115
+        hrZoneMax = UserDefaults.standard.object(forKey: Keys.hrMax) as? Int ?? 130
+        if let data = UserDefaults.standard.data(forKey: Keys.customPrograms),
+           let saved = try? JSONDecoder().decode([WalkProgram].self, from: data) {
+            customPrograms = saved
+        }
+    }
+
+    var allPrograms: [WalkProgram] { WalkProgram.presets + customPrograms }
+
+    func saveCustomProgram(_ p: WalkProgram) {
+        var copy = p
+        copy.isCustom = true
+        if let idx = customPrograms.firstIndex(where: { $0.id == copy.id }) {
+            customPrograms[idx] = copy
+        } else {
+            customPrograms.append(copy)
+        }
+        persistCustomPrograms()
+    }
+
+    func deleteCustomProgram(id: String) {
+        customPrograms.removeAll { $0.id == id }
+        if program?.id == id { program = nil }
+        persistCustomPrograms()
+    }
+
+    private func persistCustomPrograms() {
+        guard let data = try? JSONEncoder().encode(customPrograms) else { return }
+        UserDefaults.standard.set(data, forKey: Keys.customPrograms)
+    }
 
     var currentStage: WalkProgram.Stage? {
         guard let p = program, let i = stageIndex, i < p.stages.count else { return nil }
@@ -86,16 +164,19 @@ final class Coach: ObservableObject {
         programDone = false
         goalProgress = 0
         goalReached = false
+        hrZoneStatus = nil
         lastTick = nil
+        lastHRAdjust = Date.distantPast
     }
 
     func sessionEnded() {
         stageIndex = nil
+        hrZoneStatus = nil
         lastTick = nil
     }
 
-    /// `beltSpeed` : vitesse reelle du tapis ; `setSpeed`/`pause` : commandes.
-    func tick(recorder: WorkoutRecorder, beltSpeed: Double,
+    /// `beltSpeed` : vitesse reelle du tapis ; `heartRate` : pouls courant (Watch ou BLE).
+    func tick(recorder: WorkoutRecorder, beltSpeed: Double, heartRate: Double?,
               setSpeed: (Double) -> Void, pause: () -> Void) {
         guard recorder.isRunning else { return }
         let now = Date()
@@ -104,7 +185,7 @@ final class Coach: ObservableObject {
         let dt = lastTick.map { min(now.timeIntervalSince($0), 2) } ?? 0
         lastTick = now
 
-        if let p = program, !programDone {
+        if let p = program, !programDone, !p.stages.isEmpty {
             if stageIndex == nil {
                 stageIndex = 0
                 setSpeed(p.stages[0].mph)                       // lance le programme
@@ -126,6 +207,33 @@ final class Coach: ObservableObject {
             }
         }
 
+        // Asservissement Zone cardio cible (uniquement si aucun programme de paliers ne pilote)
+        if hrZoneEnabled, program == nil, beltSpeed > 0 {
+            if let bpm = heartRate {
+                let lo = Double(min(hrZoneMin, hrZoneMax))
+                let hi = Double(max(hrZoneMin, hrZoneMax))
+                if bpm < lo {
+                    hrZoneStatus = "Sous la zone (\(Int(bpm.rounded())) < \(Int(lo)) bpm)"
+                    if now.timeIntervalSince(lastHRAdjust) >= 30, beltSpeed < Proto.maxSpeed {
+                        lastHRAdjust = now
+                        setSpeed(min(Proto.maxSpeed, beltSpeed + 0.1))
+                    }
+                } else if bpm > hi {
+                    hrZoneStatus = "Au-dessus (\(Int(bpm.rounded())) > \(Int(hi)) bpm)"
+                    if now.timeIntervalSince(lastHRAdjust) >= 30, beltSpeed > Proto.minSpeed {
+                        lastHRAdjust = now
+                        setSpeed(max(Proto.minSpeed, beltSpeed - 0.1))
+                    }
+                } else {
+                    hrZoneStatus = "Dans la zone (\(Int(lo))–\(Int(hi)) bpm)"
+                }
+            } else {
+                hrZoneStatus = "En attente du pouls…"
+            }
+        } else {
+            hrZoneStatus = nil
+        }
+
         let progress: Double
         switch goal {
         case .none: progress = 0
@@ -136,7 +244,16 @@ final class Coach: ObservableObject {
         goalProgress = min(progress, 1)
         if goal != .none, progress >= 1, !goalReached {
             goalReached = true
-            Notifier.post("Objectif atteint", goal.label)
+            switch goalAction {
+            case .notifyOnly:
+                Notifier.post("Objectif atteint", goal.label)
+            case .cooldown:
+                setSpeed(min(beltSpeed > 0 ? beltSpeed : 1.4, 1.4))
+                Notifier.post("Objectif atteint", "\(goal.label) — retour au calme")
+            case .pause:
+                pause()
+                Notifier.post("Objectif atteint", "\(goal.label) — tapis en pause")
+            }
         }
     }
 }

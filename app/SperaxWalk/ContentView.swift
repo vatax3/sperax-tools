@@ -8,18 +8,24 @@ struct ContentView: View {
     @ObservedObject private var health = AppModel.shared.health
     @ObservedObject private var coach = AppModel.shared.coach
     @ObservedObject private var watch = AppModel.shared.watch
+    @ObservedObject private var hrSensor = AppModel.shared.hrSensor
+    @ObservedObject private var prefs = AppModel.shared.prefs
+    @ObservedObject private var ftms = AppModel.shared.ftms
     @AppStorage(Units.kmhKey) private var kmh = false
 
     @State private var showingSettings = false
+    @State private var showingProgramEditor = false
     @State private var saving = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: 18) {
                     connectionBanner
+                    if prefs.needsLubrication { lubricationBanner }
                     speedDial
                     speedControls
+                    presetButtons
                     sessionStats
                     programSection
                     sessionButton
@@ -35,7 +41,7 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     NavigationLink {
-                        HistoryView(history: AppModel.shared.history)
+                        HistoryView(history: AppModel.shared.history, prefs: prefs)
                     } label: { Image(systemName: "clock.arrow.circlepath") }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -43,7 +49,11 @@ struct ContentView: View {
                 }
             }
             .sheet(isPresented: $showingSettings) {
-                SettingsView(recorder: recorder, health: health, treadmill: treadmill)
+                SettingsView(recorder: recorder, health: health, treadmill: treadmill,
+                             prefs: prefs, hrSensor: hrSensor, coach: coach, ftms: ftms)
+            }
+            .sheet(isPresented: $showingProgramEditor) {
+                CustomProgramEditorView(coach: coach, kmh: kmh)
             }
         }
         .task {
@@ -56,6 +66,11 @@ struct ContentView: View {
         }
         .onChange(of: recorder.isRunning) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running
+        }
+        .onChange(of: kmh) { _, useKmh in
+            if prefs.syncTreadmillUnit {
+                treadmill.setDisplayUnit(imperial: !useKmh)
+            }
         }
     }
 
@@ -74,6 +89,20 @@ struct ContentView: View {
         }
         .padding(12)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var lubricationBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "drop.triangle.fill").foregroundStyle(.orange)
+            Text(String(format: "Entretien : %.0f km depuis la dernière lubrification.",
+                        prefs.kmSinceLubrication))
+                .font(.footnote)
+            Spacer()
+            Button("Fait") { prefs.markLubricated() }
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(10)
+        .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var speedDial: some View {
@@ -102,13 +131,45 @@ struct ContentView: View {
             }
             .font(.caption2).foregroundStyle(.secondary)
 
-            Button(role: .destructive) { treadmill.stop() } label: {
-                Label("Arrêt", systemImage: "stop.fill").frame(maxWidth: .infinity)
+            HStack(spacing: 12) {
+                Button { treadmill.togglePause() } label: {
+                    Label(treadmill.speed > 0 ? "Pause" : "Reprendre",
+                          systemImage: treadmill.speed > 0 ? "pause.fill" : "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!treadmill.isReady)
+
+                Button(role: .destructive) { treadmill.stop() } label: {
+                    Label("Arrêt", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!treadmill.isReady || treadmill.speed == 0)
             }
-            .buttonStyle(.bordered)
-            .disabled(!treadmill.isReady || treadmill.speed == 0)
         }
         .disabled(!treadmill.isReady)
+    }
+
+    private var presetButtons: some View {
+        HStack(spacing: 8) {
+            ForEach(prefs.presets) { preset in
+                let active = abs(treadmill.speed - preset.mph) < 0.05 && treadmill.speed > 0
+                Button {
+                    treadmill.setSpeed(preset.mph)
+                } label: {
+                    VStack(spacing: 2) {
+                        Text(preset.name).font(.caption.weight(.semibold)).lineLimit(1)
+                        Text(Units.speedValue(preset.mph, kmh: kmh))
+                            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+                .tint(active ? .green : nil)
+                .disabled(!treadmill.isReady)
+            }
+        }
     }
 
     private func stepButton(_ icon: String, by delta: Double) -> some View {
@@ -131,16 +192,16 @@ struct ContentView: View {
                      String(Int(recorder.steps.rounded())))
                 stat("Calories", String(format: "%.0f kcal", recorder.kcal))
             }
-            if let bpm = watch.heartRate {
+            if let bpm = AppModel.shared.currentHeartRate {
                 GridRow {
-                    stat("Pouls (montre)", String(format: "%.0f bpm", bpm))
+                    stat(AppModel.shared.heartRateSourceLabel, String(format: "%.0f bpm", bpm))
                         .gridCellColumns(2)
                 }
             }
         }
     }
 
-    /// Choix du programme et de l'objectif avant la seance, suivi pendant.
+    /// Choix du programme, de l'objectif et de la zone cardio avant la seance, suivi pendant.
     @ViewBuilder
     private var programSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -157,6 +218,10 @@ struct ContentView: View {
                             .foregroundStyle(.green)
                     }
                 }
+                if let hrStatus = coach.hrZoneStatus {
+                    Label(hrStatus, systemImage: "heart.fill")
+                        .font(.subheadline).foregroundStyle(.red)
+                }
                 if coach.goal != .none {
                     HStack {
                         Text("Objectif \(coach.goal.label)").font(.subheadline)
@@ -168,14 +233,25 @@ struct ContentView: View {
                     ProgressView(value: coach.goalProgress).tint(.green)
                 }
             } else {
-                Picker("Programme", selection: $coach.program) {
-                    Text("Libre").tag(WalkProgram?.none)
-                    ForEach(WalkProgram.presets) { p in
-                        Text(p.name).tag(WalkProgram?.some(p))
+                HStack {
+                    Picker("Programme", selection: $coach.program) {
+                        Text("Libre").tag(WalkProgram?.none)
+                        ForEach(coach.allPrograms) { p in
+                            Text(p.name).tag(WalkProgram?.some(p))
+                        }
                     }
+                    Button { showingProgramEditor = true } label: {
+                        Image(systemName: "plus.circle")
+                    }
+                    .buttonStyle(.borderless)
                 }
                 Picker("Objectif", selection: $coach.goal) {
                     ForEach(Self.goals, id: \.self) { g in Text(g.label).tag(g) }
+                }
+                if coach.program == nil {
+                    Toggle("Zone cardio cible (\(coach.hrZoneMin)–\(coach.hrZoneMax) bpm)",
+                           isOn: $coach.hrZoneEnabled)
+                        .font(.subheadline)
                 }
             }
         }
@@ -252,12 +328,59 @@ struct SettingsView: View {
     @ObservedObject var recorder: WorkoutRecorder
     @ObservedObject var health: HealthStore
     @ObservedObject var treadmill: TreadmillController
+    @ObservedObject var prefs: PreferencesStore
+    @ObservedObject var hrSensor: HeartRateSensor
+    @ObservedObject var coach: Coach
+    @ObservedObject var ftms: FTMSBridge
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Units.kmhKey) private var kmh = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Séance & Presets") {
+                    Toggle("Démarrage auto à la mise en marche", isOn: $prefs.autoStart)
+                    Picker("Clôture auto à l'arrêt", selection: $prefs.autoStopMinutes) {
+                        Text("Désactivée").tag(0)
+                        Text("Après 3 min").tag(3)
+                        Text("Après 5 min").tag(5)
+                        Text("Après 10 min").tag(10)
+                    }
+                    Picker("Quand l'objectif est atteint", selection: $coach.goalAction) {
+                        ForEach(GoalAction.allCases) { a in Text(a.rawValue).tag(a) }
+                    }
+                    NavigationLink("Configurer les presets de vitesse") {
+                        PresetsEditorView(prefs: prefs, kmh: kmh)
+                    }
+                    NavigationLink("Programmes personnalisés (\(coach.customPrograms.count))") {
+                        CustomProgramsListView(coach: coach, kmh: kmh)
+                    }
+                }
+
+                Section {
+                    NavigationLink {
+                        HeartRateSensorView(sensor: hrSensor)
+                    } label: {
+                        LabeledContent("Capteur BLE (Fitbit Air / ceinture)") {
+                            if let bpm = hrSensor.heartRate {
+                                Text("\(Int(bpm.rounded())) bpm").foregroundStyle(.red)
+                            } else {
+                                Text(hrSensor.state.label).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Stepper("Zone cardio min : \(coach.hrZoneMin) bpm",
+                            value: $coach.hrZoneMin, in: 80...180, step: 5)
+                    Stepper("Zone cardio max : \(coach.hrZoneMax) bpm",
+                            value: $coach.hrZoneMax, in: 90...200, step: 5)
+                } header: {
+                    Text("Cardio")
+                } footer: {
+                    Text("Activez « Partage de fréquence cardiaque » sur votre Fitbit Air "
+                         + "pour le détecter comme capteur BLE standard (0x180D). Le pouls "
+                         + "est affiché en direct et enregistré dans Santé.")
+                }
+
                 Section {
                     LabeledContent("Longueur de pas") {
                         Text(String(format: "%.2f m", recorder.stepLength)).monospacedDigit()
@@ -280,16 +403,30 @@ struct SettingsView: View {
                     Text("Calcul")
                 } footer: {
                     Text("Les pas viennent du capteur du tapis. La longueur de pas sert au "
-                         + "repli s'il n'en rapporte aucun, et à l'import de l'historique, où "
-                         + "les pas ne peuvent qu'être déduits de la distance. « Mesurée sur "
-                         + "la séance » est le rapport distance ÷ pas réellement comptés : "
-                         + "c'est la valeur la plus juste pour vous. Les calories suivent "
-                         + "l'équation ACSM de marche sans inclinaison. La masse est reprise de "
-                         + "Santé à chaque lancement quand elle y figure.")
+                         + "repli s'il n'en rapporte aucun, et à l'import de l'historique.")
                 }
 
-                Section("Affichage") {
+                Section("Affichage & Entretien") {
                     Toggle("Vitesse en km/h", isOn: $kmh)
+                    Toggle("Synchroniser l'unité du tapis (0x0013)", isOn: $prefs.syncTreadmillUnit)
+                    LabeledContent("Depuis dernière lubrification",
+                                   value: String(format: "%.1f / %.0f km",
+                                                 prefs.kmSinceLubrication,
+                                                 prefs.lubricationThresholdKm))
+                    Stepper("Seuil rappel : \(Int(prefs.lubricationThresholdKm)) km",
+                            value: $prefs.lubricationThresholdKm, in: 50...500, step: 25)
+                    Button("Bande lubrifiée (remettre à zéro)") { prefs.markLubricated() }
+                }
+
+                Section {
+                    Toggle("Diffuser en FTMS (Zwift / Kinomap)", isOn: $ftms.isEnabled)
+                    if ftms.isEnabled {
+                        LabeledContent("Statut FTMS", value: ftms.statusLabel)
+                    }
+                } header: {
+                    Text("Intégrations")
+                } footer: {
+                    Text("Expose le tapis comme un appareil Bluetooth FTMS (0x1826) standard.")
                 }
 
                 Section {
@@ -300,21 +437,35 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("Écriture dans Santé")
-                } footer: {
-                    Text("Si vous gardez l'iPhone sur vous pendant la séance, son podomètre "
-                         + "compte déjà des pas et une distance. Écrire ceux du tapis en plus "
-                         + "peut donc les compter deux fois. Désactivez ici si c'est le cas.")
                 }
 
-                Section("Diagnostic") {
+                Section("Diagnostic & Protocole RM01") {
                     LabeledContent("État", value: treadmill.state.label)
                     LabeledContent("Dernière trame") {
                         Text(treadmill.lastFrame.isEmpty ? "—" : treadmill.lastFrame)
                             .font(.caption.monospaced())
                     }
+                    if treadmill.isReady {
+                        Button("Lire compteurs (0x001A) et N° série (0x001D)") {
+                            treadmill.queryDeviceInfo()
+                        }
+                        HStack {
+                            Text("Test vibration (0x0016)")
+                            Spacer()
+                            Button("Off") { treadmill.setVibration(0) }.buttonStyle(.bordered)
+                            Button("1") { treadmill.setVibration(1) }.buttonStyle(.bordered)
+                        }
+                    }
+                    if let c = treadmill.countersResponse {
+                        LabeledContent("Réponse 0x001A", value: c).font(.caption.monospaced())
+                    }
+                    if let s = treadmill.serialNumber {
+                        LabeledContent("N° série (0x001D)", value: s)
+                    }
                     if let t = treadmill.telemetry {
                         LabeledContent("État tapis", value: t.state.map(String.init(describing:)) ?? "?")
                         LabeledContent("Vitesse tapis", value: String(format: "%.1f", t.mph))
+                        LabeledContent("Unité tapis", value: t.imperial ? "Impérial (mph)" : "Métrique (km/h)")
                         LabeledContent("Pas", value: String(t.steps))
                         LabeledContent("Temps", value: "\(t.seconds) s")
                         LabeledContent("Distance brute", value: String(t.distanceRaw))
@@ -336,6 +487,168 @@ struct SettingsView: View {
             }
             .navigationTitle("Réglages")
             .toolbar { Button("OK") { dismiss() } }
+        }
+    }
+}
+
+// MARK: - Sous-vues de configuration
+
+private struct PresetsEditorView: View {
+    @ObservedObject var prefs: PreferencesStore
+    let kmh: Bool
+
+    var body: some View {
+        Form {
+            ForEach($prefs.presets) { $preset in
+                Section {
+                    TextField("Nom", text: $preset.name)
+                    HStack {
+                        Text(Units.speed(preset.mph, kmh: kmh)).monospacedDigit()
+                        Slider(value: $preset.mph, in: Proto.minSpeed...Proto.maxSpeed, step: 0.1)
+                    }
+                }
+            }
+            Section {
+                Button("Rétablir les valeurs par défaut", role: .destructive) {
+                    prefs.resetPresets()
+                }
+            }
+        }
+        .navigationTitle("Presets de vitesse")
+    }
+}
+
+private struct HeartRateSensorView: View {
+    @ObservedObject var sensor: HeartRateSensor
+
+    var body: some View {
+        List {
+            Section("État") {
+                LabeledContent("Statut", value: sensor.state.label)
+                if let bpm = sensor.heartRate {
+                    LabeledContent("Pouls en direct", value: "\(Int(bpm.rounded())) bpm")
+                }
+                if let bat = sensor.batteryLevel {
+                    LabeledContent("Batterie", value: "\(bat) %")
+                }
+                if sensor.isConnected {
+                    Button("Déconnecter", role: .destructive) { sensor.disconnect() }
+                }
+                if sensor.savedName != nil {
+                    Button("Oublier « \(sensor.savedName ?? "") »", role: .destructive) {
+                        sensor.forgetSaved()
+                    }
+                }
+            }
+
+            Section("Capteurs BLE 0x180D à proximité") {
+                Button(sensor.state == .scanning ? "Arrêter la recherche" : "Rechercher un capteur") {
+                    sensor.state == .scanning ? sensor.stopScanning() : sensor.startScanning()
+                }
+                ForEach(sensor.discovered) { dev in
+                    Button {
+                        sensor.connect(id: dev.id)
+                    } label: {
+                        HStack {
+                            Text(dev.name)
+                            Spacer()
+                            if dev.rssi != 0 {
+                                Text("\(dev.rssi) dBm").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Capteur cardio BLE")
+        .onDisappear { sensor.stopScanning() }
+    }
+}
+
+private struct CustomProgramsListView: View {
+    @ObservedObject var coach: Coach
+    let kmh: Bool
+    @State private var showingNew = false
+
+    var body: some View {
+        List {
+            if coach.customPrograms.isEmpty {
+                Text("Aucun programme personnalisé.").foregroundStyle(.secondary)
+            }
+            ForEach(coach.customPrograms) { p in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(p.name).font(.headline)
+                    Text("\(p.stages.count) paliers · \(Units.duration(p.duration))")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .onDelete { offsets in
+                for i in offsets { coach.deleteCustomProgram(id: coach.customPrograms[i].id) }
+            }
+        }
+        .navigationTitle("Programmes perso")
+        .toolbar {
+            Button { showingNew = true } label: { Image(systemName: "plus") }
+        }
+        .sheet(isPresented: $showingNew) {
+            CustomProgramEditorView(coach: coach, kmh: kmh)
+        }
+    }
+}
+
+private struct CustomProgramEditorView: View {
+    @ObservedObject var coach: Coach
+    let kmh: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = "Mon programme"
+    @State private var stages: [WalkProgram.Stage] = [
+        .init(minutes: 5, mph: 1.5),
+        .init(minutes: 15, mph: 2.4),
+        .init(minutes: 5, mph: 1.5),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Nom") {
+                    TextField("Nom du programme", text: $name)
+                }
+                Section("Paliers") {
+                    ForEach($stages) { $stage in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Stepper("Durée : \(Int(stage.minutes)) min",
+                                    value: $stage.minutes, in: 1...120, step: 1)
+                            HStack {
+                                Text(Units.speed(stage.mph, kmh: kmh)).monospacedDigit()
+                                Slider(value: $stage.mph, in: Proto.minSpeed...Proto.maxSpeed, step: 0.1)
+                            }
+                        }
+                    }
+                    .onDelete { stages.remove(atOffsets: $0) }
+                    Button("Ajouter un palier") {
+                        stages.append(.init(minutes: 5, mph: 2.0))
+                    }
+                }
+            }
+            .navigationTitle("Nouveau programme")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annuler") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Enregistrer") {
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let p = WalkProgram(id: UUID().uuidString,
+                                            name: trimmed.isEmpty ? "Programme perso" : trimmed,
+                                            stages: stages, isCustom: true)
+                        coach.saveCustomProgram(p)
+                        coach.program = p
+                        dismiss()
+                    }
+                    .disabled(stages.isEmpty)
+                }
+            }
         }
     }
 }
