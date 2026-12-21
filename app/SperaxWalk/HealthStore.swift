@@ -37,6 +37,7 @@ final class HealthStore: ObservableObject {
         s.insert(HKQuantityType(.activeEnergyBurned))
         s.insert(HKQuantityType(.distanceWalkingRunning))
         s.insert(HKQuantityType(.stepCount))
+        s.insert(HKQuantityType(.heartRate))   // recue de l'Apple Watch
         return s
     }
 
@@ -71,6 +72,7 @@ final class HealthStore: ObservableObject {
         case HKQuantityType(.stepCount): return "Pas"
         case HKQuantityType(.distanceWalkingRunning): return "Distance"
         case HKQuantityType(.activeEnergyBurned): return "Énergie active"
+        case HKQuantityType(.heartRate): return "Fréquence cardiaque"
         default: return t.identifier
         }
     }
@@ -101,7 +103,8 @@ final class HealthStore: ObservableObject {
     /// distance. Les totaux du jour sont donc justes, seule la repartition
     /// intra-seance est approchee.
     func save(start: Date, end: Date, segments: [Segment],
-              stepLength: Double, bodyMass: Double, deviceSteps: Int) async {
+              stepLength: Double, bodyMass: Double, deviceSteps: Int,
+              heartRates: [HeartRateSample] = []) async {
         guard !segments.isEmpty else {
             lastSaveMessage = "Séance vide, rien à enregistrer."
             return
@@ -140,6 +143,17 @@ final class HealthStore: ObservableObject {
                         start: seg.start, end: seg.end))
                 }
             }
+        }
+
+        // Frequence cardiaque relayee par la montre : la seance de la montre est
+        // abandonnee (pour ne pas doubler celle-ci), ses mesures vivent donc ici.
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        let canWriteHR = store.authorizationStatus(for: HKQuantityType(.heartRate)) == .sharingAuthorized
+        for hr in heartRates where canWriteHR {
+            samples.append(HKQuantitySample(
+                type: HKQuantityType(.heartRate),
+                quantity: HKQuantity(unit: bpm, doubleValue: hr.bpm),
+                start: hr.date, end: hr.date))
         }
 
         do {

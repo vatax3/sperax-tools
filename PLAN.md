@@ -27,7 +27,7 @@
 - A verifier au premier `./install.sh` : signature de l'extension avec le compte gratuit
   (1 App ID de plus, limite 10 / 7 jours).
 
-## 3. Ensuite
+## 3. Ensuite — fait, a tester sur l'iPhone et la montre
 
 - **Affichage km/h** (reglage d'affichage, le protocole reste en mph).
 - **Unite de distance du tapis** — comparer distance calculee et `distanceRaw` en fin de

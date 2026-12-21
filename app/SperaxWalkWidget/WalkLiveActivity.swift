@@ -11,7 +11,7 @@ struct WalkLiveActivity: Widget {
         } dynamicIsland: { ctx in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    SpeedText(mph: ctx.state.mph, size: 34)
+                    SpeedText(mph: ctx.state.mph, kmh: ctx.state.kmh, size: 34)
                         .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -29,7 +29,7 @@ struct WalkLiveActivity: Widget {
             } compactLeading: {
                 HStack(spacing: 3) {
                     Image(systemName: "figure.walk")
-                    Text(String(format: "%.1f", ctx.state.mph)).monospacedDigit()
+                    Text(Units.speedValue(ctx.state.mph, kmh: ctx.state.kmh)).monospacedDigit()
                 }
                 .foregroundStyle(.green)
             } compactTrailing: {
@@ -37,7 +37,7 @@ struct WalkLiveActivity: Widget {
                     .frame(maxWidth: 56)
                     .multilineTextAlignment(.trailing)
             } minimal: {
-                Text(String(format: "%.1f", ctx.state.mph))
+                Text(Units.speedValue(ctx.state.mph, kmh: ctx.state.kmh))
                     .monospacedDigit()
                     .foregroundStyle(.green)
             }
@@ -51,7 +51,7 @@ private struct LockScreenView: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                SpeedText(mph: ctx.state.mph, size: 40)
+                SpeedText(mph: ctx.state.mph, kmh: ctx.state.kmh, size: 40)
                 Spacer()
                 Chrono(start: ctx.attributes.start)
                     .font(.title.weight(.semibold))
@@ -65,14 +65,15 @@ private struct LockScreenView: View {
 
 private struct SpeedText: View {
     let mph: Double
+    let kmh: Bool
     let size: CGFloat
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(String(format: "%.1f", mph))
+            Text(Units.speedValue(mph, kmh: kmh))
                 .font(.system(size: size, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-            Text("mph").font(.caption).foregroundStyle(.secondary)
+            Text(Units.speedUnit(kmh: kmh)).font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -92,6 +93,10 @@ private struct StatsRow: View {
             Label(String(format: "%.2f km", state.meters / 1000), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
             Spacer()
             Label("\(state.steps)", systemImage: "shoeprints.fill")
+            if let bpm = state.bpm {
+                Spacer()
+                Label("\(bpm)", systemImage: "heart.fill").foregroundStyle(.red)
+            }
             Spacer()
             status
         }
@@ -104,6 +109,8 @@ private struct StatsRow: View {
             Text("Déconnecté").foregroundStyle(.orange)
         } else if isStale {
             Text("App inactive").foregroundStyle(.orange)
+        } else if let stage = state.stage, !state.paused {
+            Text("Palier \(stage)").foregroundStyle(.green)
         } else if state.paused {
             Text("En pause").foregroundStyle(.secondary)
         } else {

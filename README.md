@@ -91,7 +91,12 @@ trame reconstituee.
 ```sh
 swiftc -O Shared/SperaxProtocol.swift sniff/main.swift -o sperax-sniff && ./sperax-sniff
 swiftc -O Shared/SperaxProtocol.swift test/main.swift  -o sperax-test  && ./sperax-test
+swiftc -O Shared/SperaxProtocol.swift app/SperaxWalk/WorkoutRecorder.swift \
+       test/recorder/main.swift -o sperax-test-recorder && ./sperax-test-recorder
 ```
+
+Le second teste la logique de seance de l'app : cumul des pas par-dessus les remises a
+zero du tapis, paliers, reprise apres terminaison de l'app.
 
 `sperax-sniff` se connecte, souscrit, maintient le heartbeat et affiche chaque trame
 reassemblee avec validation CRC. Il **surligne les octets qui changent** d'une trame de
@@ -167,6 +172,30 @@ Raccourcis et au bouton Action ; Raccourcis propose en plus « Régler la vitess
 
 Elle vit dans une extension widget (`app/SperaxWalkWidget`). Avec un compte gratuit, cette
 extension consomme un App ID de plus — la limite est de 10 par 7 jours.
+
+### Programmes, objectifs et historique
+
+Avant la seance, on peut choisir un **programme** (Progressif 20 min, Intervalles 30 min,
+Endurance 45 min, Bureau 60 min) : l'app enchaine elle-meme les paliers de vitesse, et
+une pause suspend le programme. On peut aussi fixer un **objectif** de duree, de distance
+ou de pas. Changements de palier et objectif atteint donnent une notification et un
+retour haptique, y compris ecran eteint : tout avance sur la telemetrie du tapis, pas
+sur un `Timer`.
+
+L'**historique** (icone horloge) garde chaque seance de plus d'une minute avec sa courbe
+de vitesse, dans `Documents/historique.json`.
+
+Reglages → Affichage → **Vitesse en km/h** : l'affichage seul change, le tapis reste
+pilote en mph et les boutons font toujours ±0,1 mph.
+
+### Apple Watch
+
+L'app montre (`app/SperaxWalkWatch`) mesure le pouls pendant la seance. L'iPhone la
+lance au demarrage d'une seance ; elle ouvre une `HKWorkoutSession` mirroree vers
+l'iPhone (iOS 17 / watchOS 10), par laquelle elle envoie le pouls et recoit la vitesse.
+Le pouls s'affiche dans l'app et la Live Activity, et il est ecrit dans Sante avec la
+seance. La montre abandonne sa propre seance pour ne pas la doubler. Sans montre, rien ne
+change. Encore un App ID de plus avec un compte gratuit (app, widget, montre : 3).
 
 ### Priorite des sources dans Sante — indispensable
 
@@ -254,6 +283,11 @@ l'octet bas `0xFF` du CRC), soit `cmd=0x00D0`, payload `15 01 00`.
 Lecture plausible : `[octet bas de la commande acquittee, sous-code, statut]` — ici l'ACK de
 `0x0015`/sous-code `0x01`. **Non confirme** : l'app ne decode pas cette commande, et un seul
 exemplaire ne permet pas de trancher.
+
+L'app mesure desormais cette unite : Reglages → Diagnostic → « 1 unite de distance »
+compare, sur la seance en cours, la distance calculee au compteur brut du tapis, et
+propose l'unite plausible la plus proche. Une seance de quelques centaines de metres
+suffit a trancher.
 
 ## Sniff de la telemetrie
 

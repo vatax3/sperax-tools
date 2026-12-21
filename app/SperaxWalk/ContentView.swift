@@ -6,6 +6,9 @@ struct ContentView: View {
     @ObservedObject private var treadmill = AppModel.shared.treadmill
     @ObservedObject private var recorder = AppModel.shared.recorder
     @ObservedObject private var health = AppModel.shared.health
+    @ObservedObject private var coach = AppModel.shared.coach
+    @ObservedObject private var watch = AppModel.shared.watch
+    @AppStorage(Units.kmhKey) private var kmh = false
 
     @State private var showingSettings = false
     @State private var saving = false
@@ -18,6 +21,7 @@ struct ContentView: View {
                     speedDial
                     speedControls
                     sessionStats
+                    programSection
                     sessionButton
                     if let msg = health.lastSaveMessage {
                         Text(msg).font(.footnote).foregroundStyle(.secondary)
@@ -29,7 +33,14 @@ struct ContentView: View {
             }
             .navigationTitle("Tapis")
             .toolbar {
-                Button { showingSettings = true } label: { Image(systemName: "gearshape") }
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        HistoryView(history: AppModel.shared.history)
+                    } label: { Image(systemName: "clock.arrow.circlepath") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showingSettings = true } label: { Image(systemName: "gearshape") }
+                }
             }
             .sheet(isPresented: $showingSettings) {
                 SettingsView(recorder: recorder, health: health, treadmill: treadmill)
@@ -67,10 +78,10 @@ struct ContentView: View {
 
     private var speedDial: some View {
         VStack(spacing: 2) {
-            Text(String(format: "%.1f", treadmill.speed))
+            Text(Units.speedValue(treadmill.speed, kmh: kmh))
                 .font(.system(size: 76, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-            Text("mph").font(.headline).foregroundStyle(.secondary)
+            Text(Units.speedUnit(kmh: kmh)).font(.headline).foregroundStyle(.secondary)
         }
     }
 
@@ -85,9 +96,9 @@ struct ContentView: View {
                 stepButton("plus", by: +0.1)
             }
             HStack {
-                Text(String(format: "%.1f", Proto.minSpeed))
+                Text(Units.speedValue(Proto.minSpeed, kmh: kmh))
                 Spacer()
-                Text(String(format: "%.1f mph max", Proto.maxSpeed))
+                Text(Units.speed(Proto.maxSpeed, kmh: kmh) + " max")
             }
             .font(.caption2).foregroundStyle(.secondary)
 
@@ -120,8 +131,63 @@ struct ContentView: View {
                      String(Int(recorder.steps.rounded())))
                 stat("Calories", String(format: "%.0f kcal", recorder.kcal))
             }
+            if let bpm = watch.heartRate {
+                GridRow {
+                    stat("Pouls (montre)", String(format: "%.0f bpm", bpm))
+                        .gridCellColumns(2)
+                }
+            }
         }
     }
+
+    /// Choix du programme et de l'objectif avant la seance, suivi pendant.
+    @ViewBuilder
+    private var programSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if recorder.isRunning {
+                if let p = coach.program {
+                    if let st = coach.currentStage, let rem = coach.stageRemaining {
+                        Text("\(p.name) · palier \((coach.stageIndex ?? 0) + 1)/\(p.stages.count)")
+                            .font(.subheadline.weight(.semibold))
+                        Text("\(Units.speed(st.mph, kmh: kmh)) · encore \(Units.duration(rem))")
+                            .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                        ProgressView(value: min(coach.programElapsed / p.duration, 1))
+                    } else if coach.programDone {
+                        Label("\(p.name) terminé", systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                    }
+                }
+                if coach.goal != .none {
+                    HStack {
+                        Text("Objectif \(coach.goal.label)").font(.subheadline)
+                        Spacer()
+                        if coach.goalReached {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                    }
+                    ProgressView(value: coach.goalProgress).tint(.green)
+                }
+            } else {
+                Picker("Programme", selection: $coach.program) {
+                    Text("Libre").tag(WalkProgram?.none)
+                    ForEach(WalkProgram.presets) { p in
+                        Text(p.name).tag(WalkProgram?.some(p))
+                    }
+                }
+                Picker("Objectif", selection: $coach.goal) {
+                    ForEach(Self.goals, id: \.self) { g in Text(g.label).tag(g) }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private static let goals: [WalkGoal] = [
+        .none, .minutes(30), .minutes(45), .minutes(60),
+        .km(2), .km(3), .km(5), .steps(5000), .steps(8000), .steps(10000),
+    ]
 
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(spacing: 4) {
@@ -142,7 +208,8 @@ struct ContentView: View {
                         await health.save(start: s.start, end: s.end, segments: s.segments,
                                           stepLength: recorder.stepLength,
                                           bodyMass: recorder.bodyMass,
-                                          deviceSteps: recorder.deviceSteps)
+                                          deviceSteps: s.deviceSteps,
+                                          heartRates: s.heartRates)
                         saving = false
                     }
                 }
@@ -186,6 +253,7 @@ struct SettingsView: View {
     @ObservedObject var health: HealthStore
     @ObservedObject var treadmill: TreadmillController
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(Units.kmhKey) private var kmh = false
 
     var body: some View {
         NavigationStack {
@@ -220,6 +288,10 @@ struct SettingsView: View {
                          + "Santé à chaque lancement quand elle y figure.")
                 }
 
+                Section("Affichage") {
+                    Toggle("Vitesse en km/h", isOn: $kmh)
+                }
+
                 Section {
                     Toggle("Distance", isOn: $health.writeDistance)
                     Toggle("Pas", isOn: $health.writeSteps)
@@ -246,6 +318,16 @@ struct SettingsView: View {
                         LabeledContent("Pas", value: String(t.steps))
                         LabeledContent("Temps", value: "\(t.seconds) s")
                         LabeledContent("Distance brute", value: String(t.distanceRaw))
+                        if let u = recorder.distanceUnitMeters {
+                            LabeledContent("1 unité de distance") {
+                                VStack(alignment: .trailing) {
+                                    Text(String(format: "≈ %.2f m", u)).monospacedDigit()
+                                    if let g = WorkoutRecorder.guessDistanceUnit(u) {
+                                        Text(g).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
                         LabeledContent("Calories", value: String(format: "%.1f", t.kcal))
                         LabeledContent("Verrou / main courante",
                                        value: "\(t.safetyLock) / \(t.handrail)")

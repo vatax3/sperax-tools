@@ -1,6 +1,7 @@
 # binaires compiles des outils CLI
 /sperax-sniff
 /sperax-test
+/sperax-test-recorder
 
 # APK de l'app officielle, utilise comme source pour le reverse (70 Mo, non
 # redistribuable) — le protocole qui en a ete extrait est dans le README
@@ -25,3 +26,5 @@ xcuserdata/
 
 # artefacts de compilation de l'ipa
 /build/
+app/SperaxWalkWatch/Info.plist
+app/SperaxWalkWatch/SperaxWalkWatch.entitlements

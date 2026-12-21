@@ -27,6 +27,24 @@ struct Segment: Identifiable, Codable {
     }
 }
 
+/// Une mesure de frequence cardiaque, recue de l'Apple Watch.
+struct HeartRateSample: Codable, Equatable {
+    let date: Date
+    let bpm: Double
+}
+
+/// Seance terminee : ce qu'il faut ecrire dans Sante et garder dans l'historique.
+struct FinishedSession {
+    let start: Date
+    let end: Date
+    /// Paliers en mouvement uniquement.
+    let segments: [Segment]
+    /// Tous les paliers, pauses comprises : la courbe de vitesse de l'historique.
+    let allSegments: [Segment]
+    let deviceSteps: Int
+    let heartRates: [HeartRateSample]
+}
+
 /// Accumule la seance a partir des changements de vitesse pilotes par l'app.
 ///
 /// L'app connait la vitesse puisque c'est elle qui la commande : distance et
@@ -74,6 +92,14 @@ final class WorkoutRecorder: ObservableObject {
     /// que de lire un total.
     private var lastRawSteps: UInt16?
 
+    /// Distance comptee par le tapis, dans son unite brute (non determinee),
+    /// cumulee comme les pas par-dessus les remises a zero.
+    @Published private(set) var deviceDistanceRaw: Int = 0
+    private var lastRawDistance: UInt16?
+
+    /// Frequence cardiaque recue de la montre pendant la seance.
+    @Published private(set) var heartRates: [HeartRateSample] = []
+
     private(set) var startDate: Date?
     private var ticker: Timer?
 
@@ -106,6 +132,28 @@ final class WorkoutRecorder: ObservableObject {
     var steps: Double { deviceSteps > 0 ? Double(deviceSteps) : derivedSteps }
     var stepsAreFromDevice: Bool { deviceSteps > 0 }
 
+    /// Combien de metres vaut une unite de distance du tapis, mesure sur la
+    /// seance : l'app connait la distance parcourue, le tapis donne son compteur.
+    /// Sous 100 m ou 20 unites, trop bruite pour conclure.
+    var distanceUnitMeters: Double? {
+        guard deviceDistanceRaw >= 20, meters >= 100 else { return nil }
+        return meters / Double(deviceDistanceRaw)
+    }
+
+    /// Unite plausible la plus proche de la mesure (a 15 % pres).
+    static func guessDistanceUnit(_ m: Double) -> String? {
+        let candidates: [(String, Double)] = [
+            ("mètre", 1), ("décamètre (1/100 km)", 10), ("hectomètre", 100),
+            ("1/1000 mile", 1.609344), ("1/100 mile", 16.09344), ("1/10 mile", 160.9344),
+        ]
+        let best = candidates.min { abs(log($0.1 / m)) < abs(log($1.1 / m)) }!
+        return abs(best.1 / m - 1) <= 0.15 ? best.0 : nil
+    }
+
+    var heartRateAverage: Double? {
+        heartRates.isEmpty ? nil : heartRates.reduce(0) { $0 + $1.bpm } / Double(heartRates.count)
+    }
+
     /// Paliers en mouvement uniquement — les pauses ne produisent pas
     /// d'echantillon HealthKit.
     var movingSegments: [Segment] { segments.filter { $0.mph > 0 && $0.duration > 0 } }
@@ -120,6 +168,9 @@ final class WorkoutRecorder: ObservableObject {
         segments = []
         deviceSteps = 0
         lastRawSteps = nil
+        deviceDistanceRaw = 0
+        lastRawDistance = nil
+        heartRates = []
         startDate = Date()
         now = Date()
         isRunning = true
@@ -150,7 +201,7 @@ final class WorkoutRecorder: ObservableObject {
 
     /// Termine la seance et rend les paliers a ecrire dans HealthKit.
     @discardableResult
-    func finish() -> (start: Date, end: Date, segments: [Segment])? {
+    func finish() -> FinishedSession? {
         guard isRunning, let s = startDate else { return nil }
         let end = Date()
         closeCurrentSegment(at: end)
@@ -158,7 +209,9 @@ final class WorkoutRecorder: ObservableObject {
         ticker?.invalidate()
         ticker = nil
         clearPersisted()
-        return (s, end, movingSegments)
+        return FinishedSession(start: s, end: end, segments: movingSegments,
+                               allSegments: segments, deviceSteps: deviceSteps,
+                               heartRates: heartRates)
     }
 
     /// A brancher sur TreadmillController.onTelemetry.
@@ -172,6 +225,21 @@ final class WorkoutRecorder: ObservableObject {
         guard let last = lastRawSteps else { return }   // 1re trame : simple reference
         guard raw != last else { return }
         deviceSteps += raw >= last ? Int(raw - last) : Int(raw)
+        persist()
+    }
+
+    /// Meme principe que les pas, pour le compteur de distance du tapis.
+    func distanceReported(_ raw: UInt16) {
+        guard isRunning else { lastRawDistance = raw; return }
+        defer { lastRawDistance = raw }
+        guard let last = lastRawDistance, raw != last else { return }
+        deviceDistanceRaw += raw >= last ? Int(raw - last) : Int(raw)
+        persist()
+    }
+
+    func heartRateReported(_ bpm: Double, at date: Date = Date()) {
+        guard isRunning, bpm > 0 else { return }
+        heartRates.append(HeartRateSample(date: date, bpm: bpm))
         persist()
     }
 
@@ -199,13 +267,17 @@ final class WorkoutRecorder: ObservableObject {
         let startDate: Date
         let segments: [Segment]
         let deviceSteps: Int
+        // optionnels : relire une seance sauvee par une version anterieure
+        var deviceDistanceRaw: Int?
+        var heartRates: [HeartRateSample]?
     }
 
     private static let key = "session.enCours"
 
     private func persist() {
         guard isRunning, let s = startDate else { return }
-        let snapshot = Saved(startDate: s, segments: segments, deviceSteps: deviceSteps)
+        let snapshot = Saved(startDate: s, segments: segments, deviceSteps: deviceSteps,
+                             deviceDistanceRaw: deviceDistanceRaw, heartRates: heartRates)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         UserDefaults.standard.set(data, forKey: Self.key)
     }
@@ -230,6 +302,9 @@ final class WorkoutRecorder: ObservableObject {
         segments = saved.segments
         deviceSteps = saved.deviceSteps
         lastRawSteps = nil          // le compteur du tapis a pu repartir de zero
+        deviceDistanceRaw = saved.deviceDistanceRaw ?? 0
+        lastRawDistance = nil
+        heartRates = saved.heartRates ?? []
         now = Date()
         isRunning = true
         // La marche a pu s'arreter pendant l'interruption : on repart a l'arret,

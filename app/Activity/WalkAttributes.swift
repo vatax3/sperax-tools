@@ -13,6 +13,12 @@ struct WalkAttributes: ActivityAttributes {
         /// Consigne nulle : en pause ou arrete.
         var paused: Bool
         var connected: Bool
+        /// Affichage en km/h plutot qu'en mph.
+        var kmh: Bool = false
+        /// Frequence cardiaque relayee par la montre.
+        var bpm: Int?
+        /// Palier du programme en cours, ex. « 3/12 ».
+        var stage: String?
     }
 
     /// Debut de la seance. Le chrono s'affiche avec `Text(_:style: .timer)`,
