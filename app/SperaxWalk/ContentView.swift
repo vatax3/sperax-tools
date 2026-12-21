@@ -147,11 +147,14 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
                 .disabled(!treadmill.isReady)
 
-                Button(role: .destructive) { treadmill.stop() } label: {
-                    Label("Arrêt", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                // Hors seance uniquement (ex. demarrage auto desactive) : en seance,
+                // « Arrêter et enregistrer » arrete deja le tapis en une seule etape.
+                if !recorder.isRunning, treadmill.speed > 0 {
+                    Button(role: .destructive) { treadmill.stop() } label: {
+                        Label("Arrêt", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
-                .disabled(!treadmill.isReady || treadmill.speed == 0)
             }
         }
         .disabled(!treadmill.isReady)
@@ -335,11 +338,12 @@ struct ContentView: View {
                 AppModel.shared.startSession()
             }
         } label: {
-            Label(recorder.isRunning ? "Terminer et enregistrer" : "Démarrer la séance",
-                  systemImage: recorder.isRunning ? "checkmark.circle.fill" : "figure.walk")
+            Label(recorder.isRunning ? "Arrêter et enregistrer" : "Démarrer la séance",
+                  systemImage: recorder.isRunning ? "stop.circle.fill" : "figure.walk")
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+        .tint(recorder.isRunning ? .red : .accentColor)
         .controlSize(.large)
         .disabled(saving)
     }
