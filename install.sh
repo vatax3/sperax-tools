@@ -27,12 +27,18 @@ try:
     devices = json.load(open(sys.argv[1]))["result"]["devices"]
 except Exception:
     devices = []
-# Un appareil appaire suffit : devicectl retablit le tunnel a la demande.
+# Un appareil physique iOS appaire suffit : devicectl retablit le tunnel a la demande.
 paired = [d for d in devices
-          if d.get("connectionProperties", {}).get("pairingState") == "paired"]
-paired.sort(key=lambda d: d["connectionProperties"].get("tunnelState") != "connected")
+          if d.get("connectionProperties", {}).get("pairingState") == "paired"
+          and d.get("hardwareProperties", {}).get("reality") == "physical"
+          and d.get("hardwareProperties", {}).get("platform") == "iOS"]
+paired.sort(key=lambda d: (
+    d.get("hardwareProperties", {}).get("deviceType") != "iPhone",
+    d["connectionProperties"].get("tunnelState") != "connected",
+))
 if paired:
-    print(paired[0]["identifier"], paired[0]["deviceProperties"].get("name", ""))
+    hw = paired[0].get("hardwareProperties", {})
+    print(hw.get("udid") or paired[0]["identifier"], paired[0]["deviceProperties"].get("name", ""))
 PY
 )"
 rm -f "$JSON"
