@@ -45,7 +45,7 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     NavigationLink {
-                        HistoryView(history: AppModel.shared.history, prefs: prefs)
+                        HistoryView(history: AppModel.shared.history, prefs: prefs, health: health)
                     } label: { Image(systemName: "clock.arrow.circlepath") }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -505,12 +505,42 @@ struct SettingsView: View {
                             value: $coach.hrZoneMin, in: 80...180, step: 5)
                     Stepper("Zone cardio max : \(coach.hrZoneMax) bpm",
                             value: $coach.hrZoneMax, in: 90...200, step: 5)
+                    if let z2 = health.profile.zone2 {
+                        Button {
+                            coach.hrZoneMin = z2.minBpm
+                            coach.hrZoneMax = z2.maxBpm
+                        } label: {
+                            HStack {
+                                Text("Appliquer ma Zone 2 (Karvonen)")
+                                Spacer()
+                                Text("\(z2.minBpm)–\(z2.maxBpm) bpm")
+                                    .foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                        DisclosureGroup("Zones cardio (depuis Santé)") {
+                            if let age = health.profile.ageYears,
+                               let maxHR = health.profile.maxHeartRate {
+                                let restText = health.profile.restingHeartRate
+                                    .map { "\(Int($0.rounded())) bpm" } ?? "60 bpm (défaut)"
+                                LabeledContent("Base",
+                                               value: "\(age) ans · repos \(restText) · max \(Int(maxHR.rounded()))")
+                                    .font(.caption)
+                            }
+                            ForEach(health.profile.zones) { z in
+                                LabeledContent(z.name, value: "\(z.minBpm)–\(z.maxBpm) bpm")
+                                    .font(.subheadline).monospacedDigit()
+                            }
+                        }
+                    } else {
+                        Text("Renseignez votre date de naissance dans Apple Santé pour calculer vos zones cardio Karvonen.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("Cardio")
                 } footer: {
                     Text("Activez « Partage de fréquence cardiaque » sur votre Fitbit Air "
                          + "pour le détecter comme capteur BLE standard (0x180D). Le pouls "
-                         + "est affiché en direct et enregistré dans Santé.")
+                         + "est affiché en direct, affine les calories (Keytel) et s'enregistre dans Santé.")
                 }
 
                 Section {

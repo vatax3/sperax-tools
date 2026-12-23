@@ -46,8 +46,9 @@ targets:
           Pour enregistrer la séance, la distance parcourue et les pas effectués
           dans Santé, afin que vos totaux quotidiens soient complets.
         NSHealthShareUsageDescription:
-          Pour lire votre taille et votre poids et estimer correctement les pas
-          et les calories.
+          Pour lire vos pas du jour, votre taille, votre poids, votre âge et votre
+          fréquence cardiaque afin de calculer vos zones cardio, vos calories et
+          d'importer votre historique.
     entitlements:
       path: SperaxWalk/SperaxWalk.entitlements
       properties:

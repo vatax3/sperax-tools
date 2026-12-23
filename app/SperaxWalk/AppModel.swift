@@ -201,7 +201,8 @@ final class AppModel: ObservableObject {
         let bodyMass = recorder.bodyMass
         isSaving = true
         Task {
-            await health.save(start: s.start, end: s.end, segments: s.segments,
+            await health.save(start: s.start, end: s.end,
+                              segments: s.segments, allSegments: s.allSegments,
                               stepLength: stepLength,
                               bodyMass: bodyMass,
                               deviceSteps: s.deviceSteps,
@@ -218,17 +219,34 @@ final class AppModel: ObservableObject {
     func finishSession() -> FinishedSession? {
         treadmill.stop()
         idleSince = nil
-        let kcal = recorder.kcal, meters = recorder.meters
+        let acsmKcal = recorder.kcal, meters = recorder.meters, bodyMass = recorder.bodyMass
         let steps = Int(recorder.steps.rounded()), fromDevice = recorder.stepsAreFromDevice
         let result = recorder.finish()
         coach.sessionEnded()
         watch.stopOnWatch()
         prefs.recordDistance(meters)
         if let r = result, r.end.timeIntervalSince(r.start) >= 60 {
-            let thinnedHR = Self.downsampleHeartRates(r.heartRates, interval: 15)
+            let thinnedHR = SessionHistory.downsampleHeartRates(r.heartRates, interval: 15)
+            // Coherence avec Sante : utilise Keytel si pouls + age disponibles.
+            let finalKcal: Double = {
+                guard !r.heartRates.isEmpty, let age = health.profile.ageYears else { return acsmKcal }
+                let total = r.segments.reduce(0.0) { acc, seg in
+                    let segHR = r.heartRates.filter { $0.date >= seg.start && $0.date <= seg.end }
+                    if !segHR.isEmpty {
+                        let avg = segHR.reduce(0) { $0 + $1.bpm } / Double(segHR.count)
+                        if let k = HealthStore.keytelActiveKcal(
+                            avgBpm: avg, durationSeconds: seg.duration,
+                            bodyMassKg: bodyMass, ageYears: age,
+                            sex: health.profile.biologicalSex
+                        ), k > 0 { return acc + k }
+                    }
+                    return acc + seg.kcal(bodyMassKg: bodyMass)
+                }
+                return total > 0 ? total : acsmKcal
+            }()
             history.add(PastSession(
                 start: r.start, end: r.end, segments: r.allSegments, meters: meters,
-                steps: steps, stepsFromDevice: fromDevice, kcal: kcal,
+                steps: steps, stepsFromDevice: fromDevice, kcal: finalKcal,
                 heartRateAverage: r.heartRates.isEmpty ? nil
                     : r.heartRates.reduce(0) { $0 + $1.bpm } / Double(r.heartRates.count),
                 heartRateMax: r.heartRates.map(\.bpm).max(),
@@ -240,19 +258,5 @@ final class AppModel: ObservableObject {
         final.paused = true
         activity.end(final)
         return result
-    }
-
-    /// Garde un point cardio toutes les `interval` secondes pour la courbe
-    /// d'historique et l'export TCX, sans alourdir `historique.json`.
-    private static func downsampleHeartRates(_ samples: [HeartRateSample],
-                                             interval: TimeInterval) -> [HeartRateSample] {
-        var out: [HeartRateSample] = []
-        var lastDate: Date?
-        for s in samples {
-            if let d = lastDate, s.date.timeIntervalSince(d) < interval { continue }
-            out.append(s)
-            lastDate = s.date
-        }
-        return out
     }
 }

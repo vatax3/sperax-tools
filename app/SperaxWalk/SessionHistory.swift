@@ -11,8 +11,8 @@ struct PastSession: Identifiable, Codable {
     let steps: Int
     let stepsFromDevice: Bool
     let kcal: Double
-    let heartRateAverage: Double?
-    let heartRateMax: Double?
+    var heartRateAverage: Double?
+    var heartRateMax: Double?
     /// Echantillons cardio sous-echantillonnes (~15 s) pour courbe et TCX.
     var heartRateSamples: [HeartRateSample]? = nil
     let programName: String?
@@ -136,6 +136,33 @@ final class SessionHistory: ObservableObject {
     func delete(at offsets: IndexSet) {
         sessions.remove(atOffsets: offsets)
         save()
+    }
+
+    /// Met a jour la frequence cardiaque d'une seance passee (ex. apres
+    /// rattrapage depuis Apple Sante / Fitbit Air via Google Health).
+    func updateHeartRate(id: UUID, samples: [HeartRateSample]) {
+        guard !samples.isEmpty,
+              let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[idx].heartRateAverage =
+            samples.reduce(0) { $0 + $1.bpm } / Double(samples.count)
+        sessions[idx].heartRateMax = samples.map(\.bpm).max()
+        let thinned = Self.downsampleHeartRates(samples, interval: 15)
+        sessions[idx].heartRateSamples = thinned.isEmpty ? nil : thinned
+        save()
+    }
+
+    /// Garde un point cardio toutes les `interval` secondes pour la courbe
+    /// d'historique et l'export TCX, sans alourdir `historique.json`.
+    static func downsampleHeartRates(_ samples: [HeartRateSample],
+                                     interval: TimeInterval) -> [HeartRateSample] {
+        var out: [HeartRateSample] = []
+        var lastDate: Date?
+        for s in samples {
+            if let d = lastDate, s.date.timeIntervalSince(d) < interval { continue }
+            out.append(s)
+            lastDate = s.date
+        }
+        return out
     }
 
     /// Statistiques sur les 7 derniers jours.

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct HistoryView: View {
     @ObservedObject var history: SessionHistory
     @ObservedObject var prefs: PreferencesStore
+    @ObservedObject var health: HealthStore
     @AppStorage(Units.kmhKey) private var kmh = false
 
     var body: some View {
@@ -45,7 +46,8 @@ struct HistoryView: View {
                 }
                 ForEach(history.sessions) { s in
                     NavigationLink {
-                        SessionDetailView(session: s, kmh: kmh)
+                        SessionDetailView(sessionID: s.id, fallback: s,
+                                          history: history, health: health, kmh: kmh)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(s.start.formatted(date: .abbreviated, time: .shortened))
@@ -82,8 +84,18 @@ private struct SessionExportFile: Transferable {
 }
 
 private struct SessionDetailView: View {
-    let session: PastSession
+    let sessionID: UUID
+    let fallback: PastSession
+    @ObservedObject var history: SessionHistory
+    @ObservedObject var health: HealthStore
     let kmh: Bool
+
+    @State private var importingHR = false
+    @State private var hrImportMessage: String?
+
+    private var session: PastSession {
+        history.sessions.first { $0.id == sessionID } ?? fallback
+    }
 
     /// Points d'une courbe en escalier : debut et fin de chaque palier.
     private var points: [(Date, Double)] {
@@ -161,6 +173,39 @@ private struct SessionDetailView: View {
                 if let p = session.programName {
                     LabeledContent("Programme", value: p)
                 }
+            }
+
+            Section {
+                Button {
+                    importingHR = true
+                    hrImportMessage = nil
+                    Task {
+                        let samples = await health.fetchHeartRates(from: session.start,
+                                                                   to: session.end)
+                        if samples.isEmpty {
+                            hrImportMessage = "Aucune mesure cardio trouvée dans Apple Santé sur ce créneau."
+                        } else {
+                            history.updateHeartRate(id: session.id, samples: samples)
+                            hrImportMessage = "\(samples.count) mesure\(samples.count > 1 ? "s" : "") importée\(samples.count > 1 ? "s" : "") depuis Santé."
+                        }
+                        importingHR = false
+                    }
+                } label: {
+                    HStack {
+                        Label(session.heartRateAverage == nil
+                              ? "Importer le pouls depuis Apple Santé"
+                              : "Actualiser le pouls depuis Apple Santé",
+                              systemImage: "heart.text.square")
+                        if importingHR { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(importingHR)
+
+                if let msg = hrImportMessage {
+                    Text(msg).font(.footnote).foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("Récupère le pouls synchronisé dans Santé (ex. Fitbit Air via Google Health ou Apple Watch) même sans partage BLE en direct.")
             }
 
             Section("Export") {
