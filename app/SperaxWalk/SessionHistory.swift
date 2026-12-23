@@ -13,6 +13,8 @@ struct PastSession: Identifiable, Codable {
     let kcal: Double
     let heartRateAverage: Double?
     let heartRateMax: Double?
+    /// Echantillons cardio sous-echantillonnes (~15 s) pour courbe et TCX.
+    var heartRateSamples: [HeartRateSample]? = nil
     let programName: String?
 
     var duration: TimeInterval { end.timeIntervalSince(start) }
@@ -35,6 +37,13 @@ struct PastSession: Identifiable, Codable {
     /// Export TCX (Garmin Training Center XML) importable dans Strava / Garmin.
     func exportTCX() -> String {
         let iso = ISO8601DateFormatter()
+        let hrSamples = heartRateSamples ?? []
+        func hrTag(near date: Date) -> String {
+            guard let nearest = hrSamples.min(by: {
+                abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date))
+            }), abs(nearest.date.timeIntervalSince(date)) <= 30 else { return "" }
+            return "\n                        <HeartRateBpm><Value>\(Int(nearest.bpm.rounded()))</Value></HeartRateBpm>"
+        }
         var cumMeters: Double = 0
         var trackpoints = ""
         for s in segments where s.duration > 0 {
@@ -44,7 +53,7 @@ struct PastSession: Identifiable, Codable {
             trackpoints += """
                       <Trackpoint>
                         <Time>\(startTP)</Time>
-                        <DistanceMeters>\(String(format: "%.1f", cumMeters))</DistanceMeters>
+                        <DistanceMeters>\(String(format: "%.1f", cumMeters))</DistanceMeters>\(hrTag(near: s.start))
                         <Extensions><ns3:TPX><ns3:Speed>\(String(format: "%.3f", mps))</ns3:Speed></ns3:TPX></Extensions>
                       </Trackpoint>
 
@@ -53,7 +62,7 @@ struct PastSession: Identifiable, Codable {
             trackpoints += """
                       <Trackpoint>
                         <Time>\(endTP)</Time>
-                        <DistanceMeters>\(String(format: "%.1f", cumMeters))</DistanceMeters>
+                        <DistanceMeters>\(String(format: "%.1f", cumMeters))</DistanceMeters>\(hrTag(near: s.end))
                         <Extensions><ns3:TPX><ns3:Speed>\(String(format: "%.3f", mps))</ns3:Speed></ns3:TPX></Extensions>
                       </Trackpoint>
 

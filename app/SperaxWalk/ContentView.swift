@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     // Crees au lancement par AppModel, pas par la vue : iOS peut relancer
     // l'app en arriere-plan sans jamais l'afficher.
+    @ObservedObject private var app = AppModel.shared
     @ObservedObject private var treadmill = AppModel.shared.treadmill
     @ObservedObject private var recorder = AppModel.shared.recorder
     @ObservedObject private var health = AppModel.shared.health
@@ -16,7 +17,7 @@ struct ContentView: View {
     @State private var showingSettings = false
     @State private var showingProgramEditor = false
     @State private var showingHRSensor = false
-    @State private var saving = false
+    @State private var confirmingStop = false
 
     var body: some View {
         NavigationStack {
@@ -51,6 +52,7 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showingSettings) {
                 SettingsView(recorder: recorder, health: health, treadmill: treadmill,
+                             diagnostics: treadmill.diagnostics,
                              prefs: prefs, hrSensor: hrSensor, coach: coach, ftms: ftms)
             }
             .sheet(isPresented: $showingProgramEditor) {
@@ -72,7 +74,10 @@ struct ContentView: View {
             if let m { recorder.bodyMass = m }
         }
         .onChange(of: recorder.isRunning) { _, running in
-            UIApplication.shared.isIdleTimerDisabled = running
+            UIApplication.shared.isIdleTimerDisabled = running && prefs.keepScreenAwake
+        }
+        .onChange(of: prefs.keepScreenAwake) { _, awake in
+            UIApplication.shared.isIdleTimerDisabled = recorder.isRunning && awake
         }
         .onChange(of: kmh) { _, useKmh in
             if prefs.syncTreadmillUnit {
@@ -323,19 +328,13 @@ struct ContentView: View {
     private var sessionButton: some View {
         Button {
             if recorder.isRunning {
-                if let s = AppModel.shared.finishSession() {
-                    saving = true
-                    Task {
-                        await health.save(start: s.start, end: s.end, segments: s.segments,
-                                          stepLength: recorder.stepLength,
-                                          bodyMass: recorder.bodyMass,
-                                          deviceSteps: s.deviceSteps,
-                                          heartRates: s.heartRates)
-                        saving = false
-                    }
+                if recorder.duration >= 120 {
+                    confirmingStop = true
+                } else {
+                    app.finishAndSaveSession()
                 }
             } else {
-                AppModel.shared.startSession()
+                app.startSession()
             }
         } label: {
             Label(recorder.isRunning ? "Arrêter et enregistrer" : "Démarrer la séance",
@@ -345,7 +344,14 @@ struct ContentView: View {
         .buttonStyle(.borderedProminent)
         .tint(recorder.isRunning ? .red : .accentColor)
         .controlSize(.large)
-        .disabled(saving)
+        .disabled(app.isSaving)
+        .confirmationDialog("Arrêter et enregistrer la séance ?",
+                            isPresented: $confirmingStop, titleVisibility: .visible) {
+            Button("Arrêter et enregistrer", role: .destructive) {
+                app.finishAndSaveSession()
+            }
+            Button("Continuer la marche", role: .cancel) {}
+        }
     }
 
     @ViewBuilder
@@ -374,6 +380,7 @@ struct SettingsView: View {
     @ObservedObject var recorder: WorkoutRecorder
     @ObservedObject var health: HealthStore
     @ObservedObject var treadmill: TreadmillController
+    @ObservedObject var diagnostics: TreadmillDiagnostics
     @ObservedObject var prefs: PreferencesStore
     @ObservedObject var hrSensor: HeartRateSensor
     @ObservedObject var coach: Coach
@@ -455,6 +462,7 @@ struct SettingsView: View {
                 Section("Affichage & Entretien") {
                     Toggle("Vitesse en km/h", isOn: $kmh)
                     Toggle("Synchroniser l'unité du tapis (0x0013)", isOn: $prefs.syncTreadmillUnit)
+                    Toggle("Garder l'écran allumé en séance", isOn: $prefs.keepScreenAwake)
                     LabeledContent("Depuis dernière lubrification",
                                    value: String(format: "%.1f / %.0f km",
                                                  prefs.kmSinceLubrication,
@@ -488,7 +496,7 @@ struct SettingsView: View {
                 Section("Diagnostic & Protocole RM01") {
                     LabeledContent("État", value: treadmill.state.label)
                     LabeledContent("Dernière trame") {
-                        Text(treadmill.lastFrame.isEmpty ? "—" : treadmill.lastFrame)
+                        Text(diagnostics.lastFrame.isEmpty ? "—" : diagnostics.lastFrame)
                             .font(.caption.monospaced())
                     }
                     if treadmill.isReady {
@@ -502,13 +510,13 @@ struct SettingsView: View {
                             Button("1") { treadmill.setVibration(1) }.buttonStyle(.bordered)
                         }
                     }
-                    if let c = treadmill.countersResponse {
+                    if let c = diagnostics.countersResponse {
                         LabeledContent("Réponse 0x001A", value: c).font(.caption.monospaced())
                     }
-                    if let s = treadmill.serialNumber {
+                    if let s = diagnostics.serialNumber {
                         LabeledContent("N° série (0x001D)", value: s)
                     }
-                    if let t = treadmill.telemetry {
+                    if let t = diagnostics.telemetry {
                         LabeledContent("État tapis", value: t.state.map(String.init(describing:)) ?? "?")
                         LabeledContent("Vitesse tapis", value: String(format: "%.1f", t.mph))
                         LabeledContent("Unité tapis", value: t.imperial ? "Impérial (mph)" : "Métrique (km/h)")

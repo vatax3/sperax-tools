@@ -110,7 +110,6 @@ final class HealthStore: ObservableObject {
             return
         }
         let totalMeters = segments.reduce(0) { $0 + $1.meters }
-        let useDeviceSteps = deviceSteps > 0 && totalMeters > 0
         let config = HKWorkoutConfiguration()
         config.activityType = .walking
         config.locationType = .indoor
@@ -118,7 +117,15 @@ final class HealthStore: ObservableObject {
         let builder = HKWorkoutBuilder(healthStore: store, configuration: config, device: .local())
         var samples: [HKSample] = []
 
-        for seg in segments {
+        // Repartition des pas au prorata de la distance par reste cumule :
+        // garantit que la somme des echantillons HealthKit egale exactement
+        // `deviceSteps` (au lieu d'accumuler des erreurs d'arrondi).
+        let exactSteps = Self.distributeSteps(segments: segments,
+                                              totalMeters: totalMeters,
+                                              deviceSteps: deviceSteps,
+                                              stepLength: stepLength)
+
+        for (i, seg) in segments.enumerated() {
             let energy = seg.kcal(bodyMassKg: bodyMass)
             if energy > 0 {
                 samples.append(HKQuantitySample(
@@ -132,16 +139,11 @@ final class HealthStore: ObservableObject {
                     quantity: HKQuantity(unit: .meter(), doubleValue: seg.meters),
                     start: seg.start, end: seg.end))
             }
-            if writeSteps {
-                // stepCount doit etre entier : on arrondit par palier.
-                let n = (useDeviceSteps ? Double(deviceSteps) * seg.meters / totalMeters
-                                        : seg.steps(stepLengthMeters: stepLength)).rounded()
-                if n >= 1 {
-                    samples.append(HKQuantitySample(
-                        type: HKQuantityType(.stepCount),
-                        quantity: HKQuantity(unit: .count(), doubleValue: n),
-                        start: seg.start, end: seg.end))
-                }
+            if writeSteps, exactSteps[i] >= 1 {
+                samples.append(HKQuantitySample(
+                    type: HKQuantityType(.stepCount),
+                    quantity: HKQuantity(unit: .count(), doubleValue: Double(exactSteps[i])),
+                    start: seg.start, end: seg.end))
             }
         }
 
@@ -168,5 +170,25 @@ final class HealthStore: ObservableObject {
         } catch {
             lastSaveMessage = "Échec de l'enregistrement : \(error.localizedDescription)"
         }
+    }
+
+    /// Methode de repartition au plus fort reste (Hamilton) :
+    /// la somme des entiers retournes vaut exactement `targetTotal`.
+    static func distributeSteps(segments: [Segment], totalMeters: Double,
+                                deviceSteps: Int, stepLength: Double) -> [Int] {
+        guard !segments.isEmpty else { return [] }
+        let useDevice = deviceSteps > 0 && totalMeters > 0
+        let raw: [Double] = segments.map { seg in
+            useDevice ? Double(deviceSteps) * seg.meters / totalMeters
+                      : seg.steps(stepLengthMeters: stepLength)
+        }
+        let targetTotal = useDevice ? deviceSteps : Int(raw.reduce(0, +).rounded())
+        var floors = raw.map { Int(floor($0)) }
+        let remainder = max(0, targetTotal - floors.reduce(0, +))
+        if remainder > 0 {
+            let order = raw.indices.sorted { (raw[$0] - floor(raw[$0])) > (raw[$1] - floor(raw[$1])) }
+            for idx in order.prefix(remainder) { floors[idx] += 1 }
+        }
+        return floors
     }
 }

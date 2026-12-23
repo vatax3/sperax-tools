@@ -1,6 +1,22 @@
 import Foundation
 import CoreBluetooth
 
+/// Donnees de diagnostic mises a jour a chaque trame BLE (~4/s).
+///
+/// Separees de `TreadmillController` pour eviter que `ContentView` ne se
+/// redessine 4 fois par seconde : seule la vue Reglages/Diagnostic les observe.
+@MainActor
+final class TreadmillDiagnostics: ObservableObject {
+    @Published var lastFrame: String = ""
+    @Published var telemetry: Proto.Telemetry?
+    @Published var countersResponse: String?
+    @Published var serialNumber: String?
+
+    func reset() {
+        telemetry = nil
+    }
+}
+
 /// Pilote le tapis SPERAX_RM01 en BLE.
 ///
 /// Cycle de vie : scan -> connexion -> decouverte GATT -> souscription FFF1 ->
@@ -35,20 +51,15 @@ final class TreadmillController: NSObject, ObservableObject {
     /// pas en marche (pause, decompte, verrou de securite retire...). C'est elle,
     /// et non la consigne, qui decoupe les paliers de la seance.
     @Published private(set) var beltSpeed: Double = 0
-    /// Derniere trame recue, pour le panneau de diagnostic.
-    @Published private(set) var lastFrame: String = ""
-    /// Derniere telemetrie decodee (cmd 0x0019), rafraichie a chaque heartbeat.
-    @Published private(set) var telemetry: Proto.Telemetry?
-    /// Reponse brute a 0x001A (compteurs totaux / odometre), pour Diagnostic.
-    @Published private(set) var countersResponse: String?
-    /// Reponse a 0x001D (numero de serie), pour Diagnostic.
-    @Published private(set) var serialNumber: String?
+    /// Donnees de diagnostic (observees uniquement par l'ecran Reglages).
+    let diagnostics = TreadmillDiagnostics()
 
     var isReady: Bool { state == .ready }
 
     private let serviceUUID = CBUUID(string: "FFF0")
     private let notifyUUID = CBUUID(string: "FFF1")
     private let writeUUID = CBUUID(string: "FFF2")
+    private static let savedPeripheralKey = "tapis.peripheralUUID"
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -142,6 +153,24 @@ final class TreadmillController: NSObject, ObservableObject {
 
     func reconnect() {
         guard central.state == .poweredOn else { return }
+        if let p = peripheral { central.cancelPeripheralConnection(p) }
+        peripheral = nil
+        state = .scanning
+        central.scanForPeripherals(withServices: nil)
+    }
+
+    /// Reconnecte directement le tapis deja connu via son UUID (plus rapide et
+    /// compatible arriere-plan), sinon scanne.
+    private func connectSavedOrScan() {
+        if let raw = UserDefaults.standard.string(forKey: Self.savedPeripheralKey),
+           let uuid = UUID(uuidString: raw),
+           let saved = central.retrievePeripherals(withIdentifiers: [uuid]).first {
+            peripheral = saved
+            saved.delegate = self
+            state = .connecting
+            central.connect(saved)
+            return
+        }
         state = .scanning
         central.scanForPeripherals(withServices: nil)
     }
@@ -177,7 +206,7 @@ final class TreadmillController: NSObject, ObservableObject {
         heartbeat = nil
         writeChar = nil
         reassembler = Reassembler()
-        telemetry = nil
+        diagnostics.reset()
         speed = 0
         if beltSpeed != 0 { beltSpeed = 0; onSpeedChange?(0) }
         state = .disconnected(reason)
@@ -238,8 +267,7 @@ extension TreadmillController: CBCentralManagerDelegate {
                     p.discoverServices([serviceUUID])
                     return
                 }
-                state = .scanning
-                c.scanForPeripherals(withServices: nil)
+                connectSavedOrScan()
             case .poweredOff: teardown(nil); state = .bluetoothOff
             case .unauthorized: state = .unauthorized
             default: break
@@ -255,6 +283,7 @@ extension TreadmillController: CBCentralManagerDelegate {
             c.stopScan()
             peripheral = p
             p.delegate = self
+            UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.savedPeripheralKey)
             state = .connecting
             c.connect(p)
         }
@@ -273,8 +302,12 @@ extension TreadmillController: CBCentralManagerDelegate {
                                     error: Error?) {
         MainActor.assumeIsolated {
             teardown(error?.localizedDescription)
-            c.scanForPeripherals(withServices: nil)   // reconnexion automatique
-            state = .scanning
+            // Reconnexion directe sur le peripherique deja connu (fonctionne
+            // aussi en arriere-plan, contrairement a un scan sans service UUID).
+            p.delegate = self
+            peripheral = p
+            state = .connecting
+            c.connect(p)
         }
     }
 }
@@ -310,19 +343,19 @@ extension TreadmillController: CBPeripheralDelegate {
         guard let v = ch.value else { return }
         MainActor.assumeIsolated {
             for f in reassembler.push([UInt8](v)) {
-                lastFrame = hex(f)
+                diagnostics.lastFrame = hex(f)
                 guard let m = Proto.parse(f), m.crcValid else { continue }
                 if let t = Proto.telemetry(m) {
-                    telemetry = t
+                    diagnostics.telemetry = t
                     handle(t)
                     onTelemetry?(t)
                     sendHeartbeat()   // entretient la boucle, y compris en arriere-plan
                 } else if m.cmd == Proto.countersCmd {
-                    countersResponse = hex(m.payload)
+                    diagnostics.countersResponse = hex(m.payload)
                 } else if m.cmd == Proto.serialCmd {
                     let ascii = String(bytes: m.payload, encoding: .utf8)?
                         .trimmingCharacters(in: .controlCharacters.union(.whitespaces))
-                    serialNumber = (ascii?.isEmpty == false) ? ascii : hex(m.payload)
+                    diagnostics.serialNumber = (ascii?.isEmpty == false) ? ascii : hex(m.payload)
                 }
             }
         }

@@ -16,6 +16,37 @@ struct WalkShortcuts: AppShortcutsProvider {
                     phrases: ["Pause avec \(.applicationName)",
                               "Reprends avec \(.applicationName)"],
                     shortTitle: "Pause / reprise", systemImageName: "playpause")
+        AppShortcut(intent: StartSessionIntent(),
+                    phrases: ["Démarre une séance avec \(.applicationName)",
+                              "Commence la marche avec \(.applicationName)"],
+                    shortTitle: "Démarrer la séance", systemImageName: "figure.walk")
+        AppShortcut(intent: FinishSessionIntent(),
+                    phrases: ["Termine la séance avec \(.applicationName)",
+                              "Arrête le tapis avec \(.applicationName)"],
+                    shortTitle: "Arrêter et enregistrer", systemImageName: "stop.circle")
+    }
+}
+
+struct StartSessionIntent: AppIntent {
+    static var title: LocalizedStringResource = "Démarrer la séance de tapis"
+    static var description = IntentDescription("Démarre l'enregistrement de la séance.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppModel.shared.startSession()
+        return .result()
+    }
+}
+
+struct FinishSessionIntent: AppIntent {
+    static var title: LocalizedStringResource = "Arrêter et enregistrer la séance"
+    static var description = IntentDescription(
+        "Arrête le tapis, termine la séance et l'enregistre dans Santé.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppModel.shared.finishAndSaveSession()
+        return .result()
     }
 }
 

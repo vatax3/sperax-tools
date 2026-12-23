@@ -14,7 +14,7 @@ func check(_ cond: Bool, _ what: String) {
 }
 
 @MainActor func run() {
-    UserDefaults.standard.removeObject(forKey: "session.enCours")
+    WorkoutRecorder().clearPersisted()
 
     // Compteur de pas : 1re trame = reference, increments cumules, remise a zero.
     do {
@@ -76,6 +76,7 @@ func check(_ cond: Bool, _ what: String) {
         a.stepsReported(10)
         a.stepsReported(110)
         a.heartRateReported(120)
+        a.persistNow()
         let b = WorkoutRecorder()            // « relancement » : relit la seance sauvee
         b.restoreIfNeeded()
         check(b.isRunning, "seance restauree")
@@ -99,12 +100,25 @@ func check(_ cond: Bool, _ what: String) {
         check(r.segments.isEmpty && r.heartRates.isEmpty, "rien n'est enregistre hors seance")
     }
 
+    // Sous-echantillonnage cardio sur fenetre de 5 s.
+    do {
+        let r = WorkoutRecorder()
+        r.start(currentSpeed: 2.0)
+        let t0 = Date()
+        r.heartRateReported(100, at: t0)
+        r.heartRateReported(110, at: t0.addingTimeInterval(2))
+        r.heartRateReported(130, at: t0.addingTimeInterval(5))
+        check(r.heartRates.count == 2, "cardio sous-echantillonne (1er point + moyenne 5 s)")
+        check(r.heartRates.last?.bpm == 120, "moyenne de la fenetre 5 s (110+130)/2 = 120")
+        _ = r.finish()
+    }
+
     // Unite de distance.
     check(WorkoutRecorder.guessDistanceUnit(10.3) == "décamètre (1/100 km)", "unite : decametre")
     check(WorkoutRecorder.guessDistanceUnit(16.5) == "1/100 mile", "unite : 1/100 mile")
     check(WorkoutRecorder.guessDistanceUnit(4) == nil, "unite : aucune si trop loin")
 
-    UserDefaults.standard.removeObject(forKey: "session.enCours")
+    WorkoutRecorder().clearPersisted()
 }
 
 MainActor.assumeIsolated { run() }

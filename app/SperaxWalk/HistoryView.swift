@@ -1,5 +1,6 @@
 import Charts
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HistoryView: View {
     @ObservedObject var history: SessionHistory
@@ -64,6 +65,22 @@ struct HistoryView: View {
     }
 }
 
+/// Export paresseux : le fichier CSV ou TCX n'est genere qu'au clic sur
+/// ShareLink, jamais pendant le rendu SwiftUI de la vue detail.
+private struct SessionExportFile: Transferable {
+    let filename: String
+    let contentType: UTType
+    let build: @Sendable () -> Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .data) { item in
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(item.filename)
+            try item.build().write(to: url, options: .atomic)
+            return SentTransferredFile(url)
+        }
+    }
+}
+
 private struct SessionDetailView: View {
     let session: PastSession
     let kmh: Bool
@@ -76,16 +93,24 @@ private struct SessionDetailView: View {
         }
     }
 
-    private func writeTempFile(name: String, content: String) -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        try? content.data(using: .utf8)?.write(to: url, options: .atomic)
-        return url
-    }
-
     private var fileStem: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd_HHmm"
         return "SperaxWalk_\(f.string(from: session.start))"
+    }
+
+    private var csvFile: SessionExportFile {
+        let s = session
+        return SessionExportFile(filename: "\(fileStem).csv", contentType: .commaSeparatedText) {
+            Data(s.exportCSV().utf8)
+        }
+    }
+
+    private var tcxFile: SessionExportFile {
+        let s = session
+        return SessionExportFile(filename: "\(fileStem).tcx", contentType: .xml) {
+            Data(s.exportTCX().utf8)
+        }
     }
 
     var body: some View {
@@ -99,9 +124,23 @@ private struct SessionDetailView: View {
                 }
                 .foregroundStyle(.green)
                 .chartYAxisLabel(Units.speedUnit(kmh: kmh))
-                .frame(height: 200)
+                .frame(height: 190)
             } header: {
                 Text("Vitesse")
+            }
+
+            if let hrs = session.heartRateSamples, hrs.count >= 2 {
+                Section("Fréquence cardiaque") {
+                    Chart(Array(hrs.enumerated()), id: \.offset) { _, sample in
+                        LineMark(x: .value("Heure", sample.date), y: .value("BPM", sample.bpm))
+                            .interpolationMethod(.catmullRom)
+                        AreaMark(x: .value("Heure", sample.date), y: .value("BPM", sample.bpm))
+                            .foregroundStyle(.red.opacity(0.14))
+                    }
+                    .foregroundStyle(.red)
+                    .chartYAxisLabel("bpm")
+                    .frame(height: 170)
+                }
             }
 
             Section {
@@ -125,12 +164,10 @@ private struct SessionDetailView: View {
             }
 
             Section("Export") {
-                ShareLink(item: writeTempFile(name: "\(fileStem).csv",
-                                              content: session.exportCSV())) {
+                ShareLink(item: csvFile, preview: SharePreview("\(fileStem).csv")) {
                     Label("Exporter en CSV", systemImage: "tablecells")
                 }
-                ShareLink(item: writeTempFile(name: "\(fileStem).tcx",
-                                              content: session.exportTCX())) {
+                ShareLink(item: tcxFile, preview: SharePreview("\(fileStem).tcx")) {
                     Label("Exporter en TCX (Strava / Garmin)", systemImage: "square.and.arrow.up")
                 }
             }

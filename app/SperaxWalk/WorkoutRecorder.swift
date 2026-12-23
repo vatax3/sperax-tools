@@ -97,8 +97,12 @@ final class WorkoutRecorder: ObservableObject {
     @Published private(set) var deviceDistanceRaw: Int = 0
     private var lastRawDistance: UInt16?
 
-    /// Frequence cardiaque recue de la montre pendant la seance.
+    /// Frequence cardiaque recue (Watch ou capteur BLE), sous-echantillonnee
+    /// par fenetre de 5 s pour limiter la taille memoire / disque / HealthKit.
     @Published private(set) var heartRates: [HeartRateSample] = []
+    private var pendingHRValues: [Double] = []
+    private var lastHRSampleDate: Date?
+    private var lastPersistDate = Date.distantPast
 
     private(set) var startDate: Date?
     private var ticker: Timer?
@@ -171,12 +175,14 @@ final class WorkoutRecorder: ObservableObject {
         deviceDistanceRaw = 0
         lastRawDistance = nil
         heartRates = []
+        pendingHRValues = []
+        lastHRSampleDate = nil
         startDate = Date()
         now = Date()
         isRunning = true
         if currentSpeed > 0 { segments.append(Segment(start: now, end: now, mph: currentSpeed)) }
         startTicker()
-        persist()
+        persistNow()
     }
 
     /// Avance l'horloge de la seance. Appele par le `Timer` au premier plan, et
@@ -187,7 +193,7 @@ final class WorkoutRecorder: ObservableObject {
         guard isRunning, Date().timeIntervalSince(now) >= 1 else { return }
         now = Date()
         closeCurrentSegment(at: now)
-        persist()
+        persistIfNeeded()
     }
 
     private func startTicker() {
@@ -205,6 +211,7 @@ final class WorkoutRecorder: ObservableObject {
         guard isRunning, let s = startDate else { return nil }
         let end = Date()
         closeCurrentSegment(at: end)
+        flushPendingHeartRate(at: end)
         isRunning = false
         ticker?.invalidate()
         ticker = nil
@@ -225,7 +232,7 @@ final class WorkoutRecorder: ObservableObject {
         guard let last = lastRawSteps else { return }   // 1re trame : simple reference
         guard raw != last else { return }
         deviceSteps += raw >= last ? Int(raw - last) : Int(raw)
-        persist()
+        persistIfNeeded()
     }
 
     /// Meme principe que les pas, pour le compteur de distance du tapis.
@@ -234,13 +241,33 @@ final class WorkoutRecorder: ObservableObject {
         defer { lastRawDistance = raw }
         guard let last = lastRawDistance, raw != last else { return }
         deviceDistanceRaw += raw >= last ? Int(raw - last) : Int(raw)
-        persist()
+        persistIfNeeded()
     }
 
+    /// Sous-echantillonne la frequence cardiaque par moyenne glissante sur 5 s :
+    /// evite d'ecrire 3 600 echantillons par heure tout en gardant le premier
+    /// point immediat et une courbe fidele.
     func heartRateReported(_ bpm: Double, at date: Date = Date()) {
         guard isRunning, bpm > 0 else { return }
-        heartRates.append(HeartRateSample(date: date, bpm: bpm))
-        persist()
+        if lastHRSampleDate == nil {
+            heartRates.append(HeartRateSample(date: date, bpm: bpm))
+            lastHRSampleDate = date
+            persistIfNeeded()
+            return
+        }
+        pendingHRValues.append(bpm)
+        if let last = lastHRSampleDate, date.timeIntervalSince(last) >= 5 {
+            flushPendingHeartRate(at: date)
+            persistIfNeeded()
+        }
+    }
+
+    private func flushPendingHeartRate(at date: Date) {
+        guard !pendingHRValues.isEmpty else { return }
+        let avg = pendingHRValues.reduce(0, +) / Double(pendingHRValues.count)
+        heartRates.append(HeartRateSample(date: date, bpm: avg))
+        pendingHRValues.removeAll(keepingCapacity: true)
+        lastHRSampleDate = date
     }
 
     /// A brancher sur TreadmillController.onSpeedChange.
@@ -248,7 +275,7 @@ final class WorkoutRecorder: ObservableObject {
         guard isRunning else { return }
         let t = Date()
         closeCurrentSegment(at: t)
-        defer { persist() }
+        defer { persistNow() }
         guard segments.last?.mph != mph else { return }
         segments.append(Segment(start: t, end: t, mph: mph))
     }
@@ -272,18 +299,34 @@ final class WorkoutRecorder: ObservableObject {
         var heartRates: [HeartRateSample]?
     }
 
-    private static let key = "session.enCours"
+    private static let legacyKey = "session.enCours"
 
-    private func persist() {
+    private static var sessionFileURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("session_en_cours.json")
+    }
+
+    /// Ecrit sur disque au plus toutes les 10 s pour eviter de re-serialiser
+    /// toute la seance 4 fois par seconde.
+    private func persistIfNeeded() {
+        guard Date().timeIntervalSince(lastPersistDate) >= 10 else { return }
+        persistNow()
+    }
+
+    /// Force l'ecriture immediate (changement de vitesse, passage en arriere-plan).
+    func persistNow() {
         guard isRunning, let s = startDate else { return }
         let snapshot = Saved(startDate: s, segments: segments, deviceSteps: deviceSteps,
                              deviceDistanceRaw: deviceDistanceRaw, heartRates: heartRates)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        UserDefaults.standard.set(data, forKey: Self.key)
+        try? data.write(to: Self.sessionFileURL, options: .atomic)
+        lastPersistDate = Date()
     }
 
-    private func clearPersisted() {
-        UserDefaults.standard.removeObject(forKey: Self.key)
+    func clearPersisted() {
+        try? FileManager.default.removeItem(at: Self.sessionFileURL)
+        UserDefaults.standard.removeObject(forKey: Self.legacyKey)
     }
 
     /// A appeler au lancement. Reprend une seance interrompue par une
@@ -294,8 +337,10 @@ final class WorkoutRecorder: ObservableObject {
     /// borne a son dernier horodatage connu, et l'accumulation reprend
     /// maintenant — mieux vaut sous-estimer que d'inventer de la distance.
     func restoreIfNeeded() {
-        guard !isRunning,
-              let data = UserDefaults.standard.data(forKey: Self.key),
+        guard !isRunning else { return }
+        let data = (try? Data(contentsOf: Self.sessionFileURL))
+            ?? UserDefaults.standard.data(forKey: Self.legacyKey)
+        guard let data,
               let saved = try? JSONDecoder().decode(Saved.self, from: data),
               !saved.segments.isEmpty else { return }
         startDate = saved.startDate
@@ -305,6 +350,8 @@ final class WorkoutRecorder: ObservableObject {
         deviceDistanceRaw = saved.deviceDistanceRaw ?? 0
         lastRawDistance = nil
         heartRates = saved.heartRates ?? []
+        lastHRSampleDate = heartRates.last?.date
+        pendingHRValues = []
         now = Date()
         isRunning = true
         // La marche a pu s'arreter pendant l'interruption : on repart a l'arret,

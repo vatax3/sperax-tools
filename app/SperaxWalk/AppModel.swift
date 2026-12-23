@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Les modeles de l'app, crees une seule fois au lancement.
 ///
@@ -20,9 +21,12 @@ final class AppModel: ObservableObject {
     let ftms = FTMSBridge()
     let watch: WatchLink
 
+    @Published private(set) var isSaving = false
+
     /// Moment ou le tapis est passe a l'arret pendant une seance, pour la
     /// cloture automatique si configuree.
     private var idleSince: Date?
+    private var backgroundObserver: NSObjectProtocol?
 
     /// Frequence cardiaque active : Apple Watch prioritaire si connectee, sinon
     /// capteur BLE standard (Fitbit Air / ceinture cardio).
@@ -104,6 +108,11 @@ final class AppModel: ObservableObject {
         WalkControl.togglePause = { [unowned self] in treadmill.togglePause() }
 
         Notifier.requestAuthorization()
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.recorder.persistNow() }
+        }
         recorder.restoreIfNeeded()   // seance interrompue par une terminaison
         if recorder.isRunning, let s = recorder.startDate {
             activity.start(at: s, state: activityState)
@@ -138,17 +147,9 @@ final class AppModel: ObservableObject {
         guard let since = idleSince,
               Date().timeIntervalSince(since) >= Double(prefs.autoStopMinutes * 60) else { return }
         idleSince = nil
-        if let s = finishSession() {
-            Task {
-                await health.save(start: s.start, end: s.end, segments: s.segments,
-                                  stepLength: recorder.stepLength,
-                                  bodyMass: recorder.bodyMass,
-                                  deviceSteps: s.deviceSteps,
-                                  heartRates: s.heartRates)
-                Notifier.post("Séance enregistrée",
-                              "Clôturée automatiquement après \(prefs.autoStopMinutes) min d'arrêt.")
-            }
-        }
+        let mins = prefs.autoStopMinutes
+        finishAndSaveSession(notification: ("Séance enregistrée",
+                                            "Clôturée automatiquement après \(mins) min d'arrêt."))
     }
 
     func startSession(initialSpeed: Double? = nil) {
@@ -159,6 +160,26 @@ final class AppModel: ObservableObject {
         watch.startOnWatch()
         hrSensor.reconnectSaved()
         if let s = recorder.startDate { activity.start(at: s, state: activityState) }
+    }
+
+    /// Arrete le tapis, clot la seance et enregistre dans Sante de maniere
+    /// fiable (independant du cycle de vie des vues, utilisable depuis Siri).
+    func finishAndSaveSession(notification: (String, String)? = nil) {
+        guard let s = finishSession() else { return }
+        let stepLength = recorder.stepLength
+        let bodyMass = recorder.bodyMass
+        isSaving = true
+        Task {
+            await health.save(start: s.start, end: s.end, segments: s.segments,
+                              stepLength: stepLength,
+                              bodyMass: bodyMass,
+                              deviceSteps: s.deviceSteps,
+                              heartRates: s.heartRates)
+            isSaving = false
+            if let (title, body) = notification {
+                Notifier.post(title, body)
+            }
+        }
     }
 
     /// Arrete le tapis et clot la seance ; rend les paliers a ecrire dans Sante.
@@ -172,12 +193,14 @@ final class AppModel: ObservableObject {
         watch.stopOnWatch()
         prefs.recordDistance(meters)
         if let r = result, r.end.timeIntervalSince(r.start) >= 60 {
+            let thinnedHR = Self.downsampleHeartRates(r.heartRates, interval: 15)
             history.add(PastSession(
                 start: r.start, end: r.end, segments: r.allSegments, meters: meters,
                 steps: steps, stepsFromDevice: fromDevice, kcal: kcal,
                 heartRateAverage: r.heartRates.isEmpty ? nil
                     : r.heartRates.reduce(0) { $0 + $1.bpm } / Double(r.heartRates.count),
                 heartRateMax: r.heartRates.map(\.bpm).max(),
+                heartRateSamples: thinnedHR.isEmpty ? nil : thinnedHR,
                 programName: coach.program?.name))
         }
         var final = activityState
@@ -185,5 +208,19 @@ final class AppModel: ObservableObject {
         final.paused = true
         activity.end(final)
         return result
+    }
+
+    /// Garde un point cardio toutes les `interval` secondes pour la courbe
+    /// d'historique et l'export TCX, sans alourdir `historique.json`.
+    private static func downsampleHeartRates(_ samples: [HeartRateSample],
+                                             interval: TimeInterval) -> [HeartRateSample] {
+        var out: [HeartRateSample] = []
+        var lastDate: Date?
+        for s in samples {
+            if let d = lastDate, s.date.timeIntervalSince(d) < interval { continue }
+            out.append(s)
+            lastDate = s.date
+        }
+        return out
     }
 }
