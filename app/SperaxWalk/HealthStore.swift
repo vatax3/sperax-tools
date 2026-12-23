@@ -18,6 +18,9 @@ final class HealthStore: ObservableObject {
 
     @Published private(set) var status: Status = .needsAuthorization
     @Published private(set) var lastSaveMessage: String?
+    /// Pas du jour lus dans Sante (de 00h00 jusqu'a maintenant, ou jusqu'au
+    /// debut de la seance en cours pour eviter tout double comptage).
+    @Published private(set) var todayBaseSteps: Int?
 
     /// L'iPhone compte deja les pas via son podometre quand on le porte. Ecrire
     /// en plus les pas du tapis peut donc les compter en double si le telephone
@@ -93,6 +96,31 @@ final class HealthStore: ObservableObject {
             }
             store.execute(q)
         }
+    }
+
+    /// Lit le cumul dedoublonne de pas du jour dans Apple Sante.
+    /// Pendant une seance, passer `until: recorder.startDate` : Sante ne
+    /// contient pas encore la seance en cours, et remplacera ce creneau a
+    /// l'enregistrement ; on obtient ainsi un apercu exact sans doublon.
+    func refreshTodaySteps(until cutoff: Date? = nil) async {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        let startOfDay = Calendar.current.startOfDay(for: Date())
+        let end = cutoff ?? Date()
+        guard end > startOfDay else { todayBaseSteps = 0; return }
+        let predicate = HKQuery.predicateForSamples(withStart: startOfDay, end: end,
+                                                    options: .strictStartDate)
+        let steps: Int = await withCheckedContinuation { cont in
+            let q = HKStatisticsQuery(
+                quantityType: HKQuantityType(.stepCount),
+                quantitySamplePredicate: predicate,
+                options: .cumulativeSum
+            ) { _, stats, _ in
+                let v = stats?.sumQuantity()?.doubleValue(for: .count()) ?? 0
+                cont.resume(returning: Int(v.rounded()))
+            }
+            store.execute(q)
+        }
+        todayBaseSteps = steps
     }
 
     // MARK: Ecriture

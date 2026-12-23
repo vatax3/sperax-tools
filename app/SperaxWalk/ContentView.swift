@@ -13,6 +13,7 @@ struct ContentView: View {
     @ObservedObject private var prefs = AppModel.shared.prefs
     @ObservedObject private var ftms = AppModel.shared.ftms
     @AppStorage(Units.kmhKey) private var kmh = false
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showingSettings = false
     @State private var showingProgramEditor = false
@@ -29,6 +30,7 @@ struct ContentView: View {
                     speedControls
                     presetButtons
                     sessionStats
+                    dailyStepsCard
                     programSection
                     sessionButton
                     if let msg = health.lastSaveMessage {
@@ -72,6 +74,12 @@ struct ContentView: View {
             // depuis la taille ; la masse de Sante, plus recente, prime toujours.
             if let h, !recorder.hasSavedStepLength { recorder.stepLength = 0.415 * h }
             if let m { recorder.bodyMass = m }
+            await app.refreshDailySteps()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await app.refreshDailySteps() }
+            }
         }
         .onChange(of: recorder.isRunning) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running && prefs.keepScreenAwake
@@ -251,6 +259,69 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
+    private var dailyStepsCard: some View {
+        if let total = app.todayStepsPreview {
+            let goal = prefs.dailyStepGoal
+            let remaining = max(0, goal - total)
+            let sessionSteps = Int(recorder.steps.rounded())
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Label("Pas du jour", systemImage: "figure.walk.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(goal > 0 && total >= goal ? .green : .primary)
+                    Spacer()
+                    if goal > 0 {
+                        Text("\(total.formatted()) / \(goal.formatted())")
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    } else {
+                        Text("\(total.formatted()) pas")
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    }
+                    if !recorder.isRunning {
+                        Button {
+                            Task { await app.refreshDailySteps() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise").font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+
+                if goal > 0 {
+                    ProgressView(value: min(Double(total) / Double(goal), 1))
+                        .tint(total >= goal ? .green : .accentColor)
+                }
+
+                HStack {
+                    if recorder.isRunning, let base = health.todayBaseSteps {
+                        Text("Santé : \(base.formatted()) + séance : \(sessionSteps.formatted())")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    } else if goal > 0, remaining > 0 {
+                        Text("Santé aujourd'hui · reste \(remaining.formatted()) pas")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        Spacer()
+                        Button("Viser") {
+                            coach.goal = .steps(remaining)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    } else if goal > 0 {
+                        Text("Objectif quotidien atteint !")
+                            .font(.caption).foregroundStyle(.green)
+                    } else {
+                        Text("Total consolidé Apple Santé")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
     /// Choix du programme, de l'objectif et de la zone cardio avant la seance, suivi pendant.
     @ViewBuilder
     private var programSection: some View {
@@ -296,7 +367,7 @@ struct ContentView: View {
                     .buttonStyle(.borderless)
                 }
                 Picker("Objectif", selection: $coach.goal) {
-                    ForEach(Self.goals, id: \.self) { g in Text(g.label).tag(g) }
+                    ForEach(availableGoals, id: \.self) { g in Text(g.label).tag(g) }
                 }
                 if coach.program == nil {
                     Toggle("Zone cardio cible (\(coach.hrZoneMin)–\(coach.hrZoneMax) bpm)",
@@ -314,6 +385,10 @@ struct ContentView: View {
         .none, .minutes(30), .minutes(45), .minutes(60),
         .km(2), .km(3), .km(5), .steps(5000), .steps(8000), .steps(10000),
     ]
+
+    private var availableGoals: [WalkGoal] {
+        Self.goals.contains(coach.goal) ? Self.goals : Self.goals + [coach.goal]
+    }
 
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(spacing: 4) {
@@ -402,6 +477,10 @@ struct SettingsView: View {
                     Picker("Quand l'objectif est atteint", selection: $coach.goalAction) {
                         ForEach(GoalAction.allCases) { a in Text(a.rawValue).tag(a) }
                     }
+                    Stepper(prefs.dailyStepGoal > 0
+                            ? "Objectif pas / jour : \(prefs.dailyStepGoal.formatted())"
+                            : "Objectif pas / jour : désactivé",
+                            value: $prefs.dailyStepGoal, in: 0...25_000, step: 500)
                     NavigationLink("Configurer les presets de vitesse") {
                         PresetsEditorView(prefs: prefs, kmh: kmh)
                     }

@@ -44,6 +44,11 @@ final class PreferencesStore: ObservableObject {
         didSet { UserDefaults.standard.set(keepScreenAwake, forKey: Keys.keepAwake) }
     }
 
+    /// Objectif quotidien de pas (0 = masque la barre de progression).
+    @Published var dailyStepGoal: Int {
+        didSet { UserDefaults.standard.set(dailyStepGoal, forKey: Keys.dailyStepGoal) }
+    }
+
     /// Distance cumulee depuis la derniere lubrification de la bande, en metres.
     @Published var metersSinceLubrication: Double {
         didSet { UserDefaults.standard.set(metersSinceLubrication, forKey: Keys.lubMeters) }
@@ -65,6 +70,7 @@ final class PreferencesStore: ObservableObject {
         static let autoStopMinutes = "reglages.arretAutoMinutes"
         static let syncUnit = "reglages.syncUniteTapis"
         static let keepAwake = "reglages.ecranAllume"
+        static let dailyStepGoal = "reglages.objectifPasJour"
         static let lubMeters = "entretien.metresDepuisLubrification"
         static let lubThreshold = "entretien.seuilLubrificationKm"
     }
@@ -81,6 +87,7 @@ final class PreferencesStore: ObservableObject {
         autoStopMinutes = UserDefaults.standard.object(forKey: Keys.autoStopMinutes) as? Int ?? 0
         syncTreadmillUnit = UserDefaults.standard.object(forKey: Keys.syncUnit) as? Bool ?? false
         keepScreenAwake = UserDefaults.standard.object(forKey: Keys.keepAwake) as? Bool ?? false
+        dailyStepGoal = UserDefaults.standard.object(forKey: Keys.dailyStepGoal) as? Int ?? 10_000
         metersSinceLubrication = UserDefaults.standard.double(forKey: Keys.lubMeters)
         lubricationThresholdKm = UserDefaults.standard.object(forKey: Keys.lubThreshold) as? Double ?? 150
     }

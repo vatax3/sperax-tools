@@ -27,6 +27,16 @@ final class AppModel: ObservableObject {
     /// cloture automatique si configuree.
     private var idleSince: Date?
     private var backgroundObserver: NSObjectProtocol?
+    private var dailyGoalNotifiedDay: Date?
+
+    /// Apercu du total de pas du jour : Sante (avant seance) + seance en cours.
+    var todayStepsPreview: Int? {
+        let sessionSteps = recorder.isRunning ? Int(recorder.steps.rounded()) : 0
+        guard let base = health.todayBaseSteps else {
+            return recorder.isRunning ? sessionSteps : nil
+        }
+        return base + sessionSteps
+    }
 
     /// Frequence cardiaque active : Apple Watch prioritaire si connectee, sinon
     /// capteur BLE standard (Fitbit Air / ceinture cardio).
@@ -74,6 +84,7 @@ final class AppModel: ObservableObject {
             ftms.broadcast(mph: treadmill.beltSpeed,
                            totalMeters: recorder.meters,
                            elapsedSeconds: recorder.duration)
+            checkDailyStepGoal()
             checkAutoStop()
             refreshActivity()
         }
@@ -116,9 +127,26 @@ final class AppModel: ObservableObject {
         recorder.restoreIfNeeded()   // seance interrompue par une terminaison
         if recorder.isRunning, let s = recorder.startDate {
             activity.start(at: s, state: activityState)
+            Task { await health.refreshTodaySteps(until: s) }
         } else if activity.isActive {
             activity.end(nil)        // activite orpheline d'une execution precedente
         }
+    }
+
+    func refreshDailySteps() async {
+        await health.refreshTodaySteps(until: recorder.isRunning ? recorder.startDate : nil)
+    }
+
+    private func checkDailyStepGoal() {
+        let goal = prefs.dailyStepGoal
+        guard goal > 0, recorder.isRunning,
+              let base = health.todayBaseSteps, base < goal,
+              let total = todayStepsPreview, total >= goal else { return }
+        let today = Calendar.current.startOfDay(for: Date())
+        guard dailyGoalNotifiedDay != today else { return }
+        dailyGoalNotifiedDay = today
+        Notifier.post("Objectif du jour atteint",
+                      "\(total.formatted()) pas aujourd'hui (Santé + séance) !")
     }
 
     var activityState: WalkAttributes.ContentState {
@@ -159,7 +187,10 @@ final class AppModel: ObservableObject {
         coach.sessionStarted()
         watch.startOnWatch()
         hrSensor.reconnectSaved()
-        if let s = recorder.startDate { activity.start(at: s, state: activityState) }
+        if let s = recorder.startDate {
+            activity.start(at: s, state: activityState)
+            Task { await health.refreshTodaySteps(until: s) }
+        }
     }
 
     /// Arrete le tapis, clot la seance et enregistre dans Sante de maniere
@@ -175,6 +206,7 @@ final class AppModel: ObservableObject {
                               bodyMass: bodyMass,
                               deviceSteps: s.deviceSteps,
                               heartRates: s.heartRates)
+            await health.refreshTodaySteps()
             isSaving = false
             if let (title, body) = notification {
                 Notifier.post(title, body)
